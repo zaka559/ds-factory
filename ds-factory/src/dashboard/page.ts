@@ -70,14 +70,9 @@ export const PAGE = String.raw`<!doctype html>
   .cards { display: grid; gap: 8px; margin-top: 8px; }
   .card { display: block; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); text-align: left; }
   .card:hover { border-color: var(--accent); }
-  .who { display: flex; gap: 10px; }
-  .badge { position: relative; display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%; background: var(--tint); font-weight: 500; }
-  .badge i { position: absolute; right: -1px; bottom: 1px; width: 11px; height: 11px; border: 2px solid var(--paper); border-radius: 50%; background: var(--state); }
-  .who > span:last-child { min-width: 0; }
   .name { display: block; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
-  .ago { display: block; color: var(--ink-soft); font-size: 13px; }
+  .ago { display: block; margin-bottom: 10px; color: var(--ink-soft); font-size: 13px; }
   .fact { display: flex; align-items: center; gap: 9px; margin-top: 7px; color: var(--ink-soft); font-size: 13px; }
-  .who + .fact { margin-top: 11px; }
   .fact.you { color: var(--ink); font-weight: 600; }
   .card img { display: block; width: 100%; aspect-ratio: 2; margin-top: 11px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; object-position: top; }
   .more { justify-self: start; padding: 4px 2px; border: 0; background: none; color: var(--accent); font-weight: 500; }
@@ -90,7 +85,7 @@ export const PAGE = String.raw`<!doctype html>
   .list .card + .card { border-top: 1px solid var(--line); border-radius: 0; }
   .list .card:hover { background: var(--field); }
   .list .card img { display: none; }
-  .list .fact, .list .who + .fact { margin: 0; }
+  .list .fact, .list .ago { margin: 0; }
   .list .more { padding: 10px 12px; }
 
   .empty { max-width: 520px; margin: 11vh auto; text-align: center; }
@@ -144,7 +139,7 @@ export const PAGE = String.raw`<!doctype html>
     .board { grid-template-columns: repeat(6, 76vw); margin: 0 -16px; padding: 16px 16px 12px; scroll-snap-type: x proximity; scroll-padding: 16px; }
     .col { scroll-snap-align: start; }
     .list .card { grid-template-columns: minmax(0, 1fr); }
-    .list .fact, .list .who + .fact { margin: 7px 0 0 48px; }
+    .list .fact { margin: 7px 0 0; }
     .part { padding: 20px 16px 0; }
     .sheet-top { padding: 18px 64px 16px 16px; }
     .close { top: 14px; right: 14px; }
@@ -205,7 +200,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const count = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const columnOf = (job) => COLUMNS.find((c) => c.stages.includes(job.stage)) || COLUMNS[4];
 const FINISHED = COLUMNS[5];
-/** Badge color says the column; the small dot says who has the job: you, an agent, or nobody. */
+/** The chip color says the column; its dot says who has the job: you, an agent, or nobody. */
 const colors = (job) => {
   const tone = columnOf(job).tone;
   return '--tint:var(--tint-' + tone + ');--state:var(--' + (job.stage === 'needs-human' || job.stage === 'rejected' ? 'red' : isYours(job) ? 'orange' : isFinished(job) ? 'green' : 'blue') + ')';
@@ -256,8 +251,8 @@ const ICONS = { copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><pat
 
 function card(job) {
   const kind = isYours(job) ? 'you' : isFinished(job) ? job.stage : 'agent';
-  return '<button type="button" class="card" style="' + colors(job) + '" data-key="' + esc(job.id) + '" data-job="' + esc(job.id) + '">' +
-    '<span class="who"><span class="badge" aria-hidden="true">' + (parseInt(job.id, 10) || '') + '<i></i></span><span><span class="name">' + esc(job.title) + '</span><span class="ago">' + ago(job.updatedAt) + '</span></span></span>' +
+  return '<button type="button" class="card" data-key="' + esc(job.id) + '" data-job="' + esc(job.id) + '">' +
+    '<span><span class="name">' + esc(job.title) + '</span><span class="ago">' + ago(job.updatedAt) + '</span></span>' +
     '<span class="fact' + (kind === 'you' ? ' you' : '') + '">' + icon(ICONS[kind]) + '<span>' + esc(where(job)) + '</span></span>' +
     (job.taskCount ? '<span class="fact">' + icon(ICONS.tasks) + '<span>' + count(job.taskCount, 'design task') + '</span></span>' : '') +
     (job.cover ? '<img src="' + esc(job.cover) + '" alt="">' : '') + '</button>';
