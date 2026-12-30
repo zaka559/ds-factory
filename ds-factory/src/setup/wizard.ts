@@ -44,6 +44,11 @@ export interface WizardInput {
   reviewText(answers: SetupAnswers): string;
 }
 
+/** clack shows a hint only on the highlighted choice, but people compare choices by it. */
+export function clackOptions<T extends string>(choices: Choice<T>[]): Array<{ value: string; label: string }> {
+  return choices.map((c) => ({ value: c.value, label: c.hint ? `${c.label}: ${c.hint}` : c.label }));
+}
+
 export function clackPrompter(): Prompter {
   const answered = <T>(value: T | symbol): T => {
     if (clack.isCancel(value)) throw new WizardCancelled();
@@ -51,11 +56,11 @@ export function clackPrompter(): Prompter {
   };
   return {
     async select<T extends string>(o: { message: string; choices: Choice<T>[]; initial?: T }): Promise<T> {
-      const options = o.choices as clack.Option<string>[];
+      const options = clackOptions(o.choices);
       return answered(await clack.select<string>({ message: o.message, options, initialValue: o.initial })) as T;
     },
     async search<T extends string>(o: { message: string; choices: Choice<T>[]; initial?: T }): Promise<T> {
-      const options = o.choices as clack.Option<string>[];
+      const options = clackOptions(o.choices);
       return answered(await clack.autocomplete<string>({ message: o.message, options, initialValue: o.initial, maxItems: 10 })) as T;
     },
     async text(o) {

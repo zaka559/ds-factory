@@ -12,7 +12,7 @@ import { createBriefJob } from '../src/commands/brief.js';
 import { loadJob } from '../src/core/jobs.js';
 import { acquireRunLock } from '../src/core/lock.js';
 import { runDoctor } from '../src/commands/doctor.js';
-import { runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
+import { clackOptions, runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
 import type { Detection, HarnessDetection, ModelInfo, SetupAnswers, SetupFlags } from '../src/setup/types.js';
 import { detectConfigured, detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
 import { runCli, type CliDeps } from '../src/cli.js';
@@ -197,6 +197,23 @@ test('detect: a live catalogue without a model does not erase local details', as
   });
   const found = await detectHarness('opencode', 'opencode', '.', deps);
   assert.deepEqual(found.models.map((m) => m.known), [true, true]);
+});
+
+test('detect: OpenCode is asked again when it lists no MCP server the first time', async () => {
+  // Seen with OpenCode 2.2.6: the first call in a folder it does not know yet answers this.
+  const answers = ['No MCP servers configured\n', '✓ pencil  connected\n'];
+  const { deps } = fakeDeps({});
+  const run = deps.run;
+  deps.run = async (command, args, cwd) => (args[0] === 'mcp' ? answers.shift() : run(command, args, cwd));
+  assert.deepEqual((await detectHarness('opencode', 'opencode', '.', deps)).mcp, [{ name: 'pencil', connected: true }]);
+  assert.equal(answers.length, 0);
+});
+
+test('prompts: the hint is part of the label, so every choice shows it', () => {
+  assert.deepEqual(clackOptions([{ value: 'a', label: 'Figma', hint: 'connected' }, { value: 'b', label: 'Other' }]), [
+    { value: 'a', label: 'Figma: connected' },
+    { value: 'b', label: 'Other' },
+  ]);
 });
 
 test('detect: Claude Code offers its model aliases without prices', async () => {

@@ -26,7 +26,7 @@ npx playwright install chromium
 npx ds-factory --version
 ```
 
-Then set up the project as shown below and run `npx ds-factory doctor`.
+Then run the guided setup shown below.
 
 - The package is not on the npm registry, so `npm install ds-factory` does not work.
 - `npm install github:zaka559/skills` does not work either: npm cannot install from a subfolder of a repository.
@@ -34,7 +34,25 @@ Then set up the project as shown below and run `npx ds-factory doctor`.
 
 ## Setup
 
-### New project (local, base branch `dev`)
+```sh
+npx ds-factory init          # existing project
+npx ds-factory init --new    # new project (Vite + React + TypeScript preset)
+```
+
+Init looks at your computer and your project first, then asks six questions. Each one has a recommended answer:
+
+1. **Harness**: OpenCode or Claude Code, whichever is installed.
+2. **Who runs the agents**: ds-factory (default) or you, in your own chat.
+3. **Models**: Free, Low cost, Premium, or pick each one. Prices and image support come from the model catalogue ([models.dev](https://models.dev)).
+4. **Design tool**: Pencil, Figma, Penpot or another MCP design tool. Init shows which ones are connected.
+5. **Project**: setup, check and dev commands, and a few facts for `docs/rules.md`.
+6. **Delivery**: local or GitHub, and the base branch.
+
+Nothing is written until you choose "Write files". Init then runs `doctor` and lists what is left to fix. It never overwrites existing files.
+
+**Agents run unattended by default.** They work without asking for each permission, act as your user account, and may use paid models. Choose "You run them in your chat" (`--mode session`) to see every step. In that mode the model selected in your chat does the work, and the model ids in the config are not used.
+
+### New project with base branch `dev`
 
 ```sh
 mkdir my-app && cd my-app
@@ -44,35 +62,45 @@ npx playwright install chromium
 npx ds-factory init --new --base dev
 ```
 
-Delivery is `local` by default: finished work is merged into your base branch on this machine. If git has no `user.name` / `user.email`, init sets a placeholder commit author ("ds-factory") for this project only. Add `--delivery github` to deliver through pull requests; init then requires your own git author.
+This creates `main`, makes the initial commit, then creates and checks out `dev`. In a repository that already has commits, the base branch must exist locally.
 
-`init --new` creates `main`, makes the initial commit, then creates/checks out `dev`. It writes `.ds-factory/config.yaml`, `docs/references/` + `docs/briefs/` + `docs/designs/` scaffolding, and ignores `/.ds-factory/jobs/`, `/.ds-factory/worktrees/`, `/node_modules/`.
+Delivery is `local` by default: finished work is merged into your base branch on this machine. If git has no `user.name` / `user.email`, init sets a placeholder commit author ("ds-factory") for this project only. GitHub delivery works through pull requests and needs your own git author.
 
-### Existing project
+### Without questions
+
+`init --yes` accepts the recommendations. The same happens when there is no terminal, for example in CI. It picks free models first, then low-cost ones, and never a premium one. Each flag answers one question:
+
+| Flag | Values |
+|---|---|
+| `--harness` | `opencode`, `claude-code` |
+| `--mode` | `cli` (ds-factory runs the agents), `session` (your chat) |
+| `--model-fast`, `--model-smart`, `--model-vision` | model ids |
+| `--design-tool` | for example `pencil`, `figma`, `penpot` |
+| `--delivery` | `local`, `github`, `auto` |
+| `--base` | branch name or `auto` |
+
+## Change the settings
 
 ```sh
-npm install --save-dev https://github.com/zaka559/skills/raw/main/ds-factory/release/ds-factory-0.2.0.tgz
-npx playwright install chromium
-npx ds-factory init --base dev   # base branch must already exist locally
+npx ds-factory init --reconfigure
+npx ds-factory init --reconfigure --yes --model-smart opencode/some-model
 ```
 
-Init detects package manager/scripts and never overwrites existing ds-factory files.
+You see the changed lines before they are written. Comments and your own keys are kept. Existing jobs keep the config they were created with.
 
-## Configure
-
-Edit `.ds-factory/config.yaml` (protected; agents cannot change it). Set real model IDs and base branch. Default mode is `session`: you produce role artifacts in your active OpenCode chat. Set `mode: cli` if you want ds-factory to spawn the harness CLI.
+You can also edit `.ds-factory/config.yaml` yourself. Agents cannot change it.
 
 ```yaml
-base_branch: dev                  # auto | dev | main | ...
+base_branch: "dev" # auto | dev | main | ...
 default_harness: opencode
 harnesses:
   opencode:
     command: opencode
-    mode: session
+    mode: cli # cli | session; configs without this line use session
     models:
       fast: "opencode/deepseek-v4.1-flash-free"
       smart: "opencode/deepseek-v4.1-flash-free"
-      vision: "opencode/nemotron-3.5-super-vl-free"   # designer/reviewer-design need vision
+      vision: "opencode/nemotron-3.5-super-vl-free" # must accept images
 roles:
   intake: { model: fast }
   planner: { model: smart }
@@ -82,14 +110,12 @@ roles:
   reviewer-code: { model: smart }
   reviewer-design: { model: vision }
   approver: { model: smart }
-delivery: local                   # local (default) | github | auto (github when it is ready, else local)
+delivery: local # local | github | auto (github when it is ready, else local)
 ```
 
-Add mood-board files to `docs/references/` (user-managed, read-only for agents), then:
+For Claude Code, init also writes `extra_args: [ "--permission-mode", "auto" ]`. Without a permission mode, `claude -p` cannot edit files.
 
-```sh
-npx ds-factory doctor
-```
+Add mood-board files to `docs/references/` (user-managed, read-only for agents), then check the setup at any time with `npx ds-factory doctor`.
 
 ## Flow
 
@@ -127,7 +153,8 @@ npx ds-factory status <job>
 
 | Command | Purpose |
 |---|---|
-| `npx ds-factory init [--new] [--delivery local\|github\|auto] [--base <branch>]` | Setup project/config |
+| `npx ds-factory init [--new] [--yes]` | Guided setup |
+| `npx ds-factory init --reconfigure` | Change the settings |
 | `npx ds-factory doctor` | Check env/config/harness/skills |
 | `npx ds-factory brief <file> [--title "..."]` | Create local job |
 | `npx ds-factory run [job]` | Advance runnable jobs |

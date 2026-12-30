@@ -94,11 +94,23 @@ async function opencodeModels(command: string, cwd: string, deps: DetectDeps): P
   return joinCatalogue(ids, live).map((m, i) => (m.known ? m : models[i]));
 }
 
+async function mcpServers(name: HarnessName, command: string, cwd: string, deps: DetectDeps): Promise<McpServer[] | undefined> {
+  const ask = async (): Promise<McpServer[] | undefined> => {
+    const text = await deps.run(command, ['mcp', 'list'], cwd);
+    return text === undefined ? undefined : name === 'opencode' ? parseOpencodeMcp(text) : parseClaudeMcp(text);
+  };
+  const first = await ask();
+  if (name !== 'opencode' || first?.length !== 0) return first;
+  // The first call in a folder that OpenCode does not know yet lists no servers, even when there are some.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  return ask();
+}
+
 export async function detectHarness(name: HarnessName, command: string, cwd: string, deps: DetectDeps): Promise<HarnessDetection> {
   if (!deps.exists(command)) return { name, command, installed: false, models: [] };
-  const [versionText, mcpText, models] = await Promise.all([
+  const [versionText, mcp, models] = await Promise.all([
     deps.run(command, ['--version'], cwd),
-    deps.run(command, ['mcp', 'list'], cwd),
+    mcpServers(name, command, cwd, deps),
     name === 'opencode' ? opencodeModels(command, cwd, deps) : claudeModels(),
   ]);
   const version = /\d+\.\d+\.\d+[^\s)]*/.exec(versionText ?? '')?.[0];
@@ -108,7 +120,7 @@ export async function detectHarness(name: HarnessName, command: string, cwd: str
     installed: true,
     ...(version ? { version } : {}),
     models,
-    ...(mcpText !== undefined ? { mcp: name === 'opencode' ? parseOpencodeMcp(mcpText) : parseClaudeMcp(mcpText) } : {}),
+    ...(mcp ? { mcp } : {}),
   };
 }
 
