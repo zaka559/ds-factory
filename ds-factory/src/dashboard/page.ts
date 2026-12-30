@@ -208,6 +208,11 @@ const colors = (job) => {
   const tone = columnOf(job).tone;
   return '--tint:var(--tint-' + tone + ');--state:var(--' + (job.stage === 'needs-human' || job.stage === 'rejected' ? 'red' : isYours(job) ? 'orange' : isFinished(job) ? 'green' : 'blue') + ')';
 };
+/** "0001" for "0001-the-title-again". Commands accept it, unless two jobs share the number. */
+const shortId = (job) => {
+  const number = /^\d+(?=-)/.exec(job.id)?.[0];
+  return number && jobs.filter((j) => j.id.startsWith(number)).length === 1 ? number : job.id;
+};
 const reasonOf = (job) => REASONS[job.reason] || job.reason || '';
 const command = (text) => '<div class="cmd"><code>' + esc(text) + '</code><button type="button" class="btn icon" data-copy="' + esc(text) + '" aria-label="Copy command" title="Copy command">' + icon(ICONS.copy) + '</button></div>';
 
@@ -333,7 +338,7 @@ const part = (title, body) => '<section class="part">' + (title ? '<h3>' + title
 const message = (label, action, button) => '<label class="ask" for="message">' + label + '</label><textarea id="message"></textarea><div class="row"><button type="button" class="btn" data-act="' + action + '">' + button + '</button></div><p class="problem" id="problem" role="alert"></p>';
 
 function nextStep(job) {
-  const cli = (verb, text) => command('npx ds-factory ' + verb + ' ' + job.id + (text ? ' -m "' + text + '"' : ''));
+  const cli = (verb, text) => command('npx ds-factory ' + verb + ' ' + shortId(job) + (text ? ' -m "' + text + '"' : ''));
   if (job.stage === 'plan-review' || job.stage === 'design-review') {
     const plan = job.stage === 'plan-review';
     const task = plan ? null : detail.tasks[job.taskIndex];
@@ -347,7 +352,7 @@ function nextStep(job) {
     part('What to do', (job.resumeStage ? '<p>Try the same step again:</p>' + cli('retry') : '') + message('Tell the builder what to fix', 'feedback', 'Send feedback') +
       '<p style="margin-top:20px">Start the design again, or drop the job:</p>' + cli('redesign', 'what to change') + cli('reject', 'reason'));
   if (job.stage === 'done' || job.stage === 'rejected') return job.reason ? part('', '<p>' + esc(reasonOf(job)) + '</p>') : '';
-  return running ? '' : part('Ready to continue', command('npx ds-factory run ' + job.id));
+  return running ? '' : part('Ready to continue', command('npx ds-factory run ' + shortId(job)));
 }
 
 function docName(file) {
@@ -359,7 +364,7 @@ function renderSheet() {
   const job = detail.job;
   const current = 'T' + (job.taskIndex + 1);
   const shots = [...detail.previews].sort((a, b) => (b.task === current) - (a.task === current));
-  const facts = ['Job ' + job.id, job.issue ? 'Issue ' + job.issue : ''].filter(Boolean).map((f) => '<span>' + esc(f) + '</span>');
+  const facts = ['Job ' + shortId(job), job.issue ? 'Issue ' + job.issue : ''].filter(Boolean).map((f) => '<span>' + esc(f) + '</span>');
   if (/^https:\/\//.test(job.prUrl || '')) facts.push('<a href="' + esc(job.prUrl) + '" target="_blank" rel="noopener">Open pull request</a>');
   $('sheet').innerHTML =
     '<header class="sheet-top" style="' + colors(job) + '"><h2 id="sheet-title">' + esc(job.title) + '</h2><div class="facts"><span class="chip"><span class="dot"></span>' + esc(where(job)) + '</span>' + facts.join('') + '</div>' +

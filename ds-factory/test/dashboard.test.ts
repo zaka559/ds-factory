@@ -8,7 +8,7 @@ import { startDashboard } from '../src/dashboard/server.js';
 import { PAGE } from '../src/dashboard/page.js';
 import { createBriefJob } from '../src/commands/brief.js';
 import { acquireRunLock, isRunActive } from '../src/core/lock.js';
-import { jobDir, loadJob, saveJob } from '../src/core/jobs.js';
+import { jobDir, loadJob, resolveJob, saveJob } from '../src/core/jobs.js';
 import { createFixtureRepo, createTestEnv, type TestEnv, SAMPLE_BRIEF, writeOutsideFile } from './helpers.js';
 
 /** Relative luminance of a hex color, 0 (black) to 1 (white). */
@@ -115,7 +115,7 @@ test('dashboard API: one broken job folder does not hide the other jobs', async 
   });
 });
 
-async function withDashboard(fn: (d: { repo: string; ids: string[]; url: string }) => Promise<void>): Promise<void> {
+async function withDashboard(fn: (d: { repo: string; ids: string[]; url: string }) => Promise<void>, browser?: Browser): Promise<void> {
   const env: TestEnv = createTestEnv('ds-factory-dash-');
   let handle: Awaited<ReturnType<typeof startDashboard>> | undefined;
   try {
@@ -131,6 +131,7 @@ async function withDashboard(fn: (d: { repo: string; ids: string[]; url: string 
       await fn({ repo, ids, url: handle.url });
     });
   } finally {
+    await browser?.close(); // first, or the server waits for the browser's open connections
     await handle?.close();
     env.cleanup();
   }
@@ -211,7 +212,7 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
       assert.equal(await page.locator('#toast.bad').count(), 1, 'a failure has the red dot');
       assert.equal(await page.textContent('#problem'), '');
       assert.deepEqual(errors, []);
-    });
+    }, browser);
   } finally {
     await browser.close();
   }
@@ -234,7 +235,7 @@ test('dashboard page: the copy button is an icon with a name, and the active vie
       assert.equal(await copy.locator('svg').count(), 1);
       await copy.click();
       await page.waitForFunction(() => document.querySelector('#toast')?.textContent);
-    });
+    }, browser);
   } finally {
     await browser.close();
   }
@@ -261,7 +262,38 @@ test('dashboard page: cards show design progress, and why a job needs you', asyn
       // An old question is not shown once the agents have the job again.
       saveJob(repo, { ...loadJob(repo, a), stage: 'design' });
       assert.doesNotMatch(await card(a), /currency/);
-    });
+    }, browser);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('dashboard page: the panel shows the short job number, and the copied command works with it', async (t) => {
+  const browser = await openBrowser();
+  if (!browser) return t.skip('no browser installed');
+  try {
+    await withDashboard(async ({ repo, ids, url }) => {
+      const [a, b] = ids;
+      saveJob(repo, { ...loadJob(repo, a), stage: 'needs-human', reason: 'max-rounds' });
+      const page = await browser.newPage();
+      const open = async (): Promise<{ header: string; commands: string[] }> => {
+        await page.goto(url);
+        await page.click(`[data-job="${a}"]`);
+        await page.waitForSelector('.sheet-top');
+        const commands = await page.locator('#sheet [data-copy]').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.copy ?? ''));
+        return { header: await page.innerText('.sheet-top'), commands };
+      };
+      const number = a.split('-')[0];
+      const short = await open();
+      assert.match(short.header, new RegExp(`Job ${number}(\\s|$)`));
+      assert.ok(short.commands.some((c) => c.startsWith(`npx ds-factory reject ${number} -m `)), short.commands.join('\n'));
+      assert.equal(resolveJob(repo, number).id, a);
+
+      // Two jobs with the same number: only the full id is safe.
+      fs.renameSync(jobDir(repo, b), jobDir(repo, `${number}-other`));
+      saveJob(repo, { ...loadJob(repo, `${number}-other`), id: `${number}-other` });
+      assert.ok((await open()).commands.some((c) => c.startsWith(`npx ds-factory reject ${a} -m `)));
+    }, browser);
   } finally {
     await browser.close();
   }
