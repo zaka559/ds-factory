@@ -6,11 +6,11 @@ import { acquireRunLock } from '../core/lock.js';
 import { gitIdentity, isGitRepo, repoRootOf } from '../core/git.js';
 import { githubProblems } from '../sources/github.js';
 import { describeDetection, recommendedAnswers, recommendedModels, summarizeAnswers } from '../setup/answers.js';
-import { detectSetup } from '../setup/detect.js';
+import { detectConfigured, detectSetup } from '../setup/detect.js';
 import { isModelId } from '../setup/models.js';
 import { answersFromConfig, diffLines, updateConfigText } from '../setup/reconfigure.js';
 import { designFor } from '../setup/render.js';
-import type { Detection, SetupAnswers, SetupFlags } from '../setup/types.js';
+import type { Detection, HarnessDetection, SetupAnswers, SetupFlags } from '../setup/types.js';
 import { clackPrompter, runWizard, type Prompter } from '../setup/wizard.js';
 import { runDoctor } from './doctor.js';
 import { baseProblem, checkGithubAuthor, checkInitOptions, initProject, newProjectPreset, type InitOptions } from './init.js';
@@ -147,7 +147,7 @@ export async function runInit(cwd: string, flags: Flags, out: Out, deps: SetupDe
   }
 
   writeProject(cwd, { ...options, delivery: answers.delivery, base: answers.baseBranch, answers }, out);
-  reportDoctor(cwd, out);
+  reportDoctor(cwd, detection, out);
   out('Next: npx ds-factory brief <file>');
   return 0;
 }
@@ -208,7 +208,7 @@ async function reconfigure(root: string, flags: Flags, setupFlags: SetupFlags, o
   for (const line of diffLines(before, after)) out(`  ${line}`);
   out('Existing jobs keep the config they were created with. Review and commit the file yourself.');
   if (current.mode !== answers.mode) sayWhoRuns(answers, out);
-  reportDoctor(root, out);
+  reportDoctor(root, detection, out);
   return 0;
 }
 
@@ -247,9 +247,21 @@ function writeProject(cwd: string, options: InitOptions, out: Out): void {
 }
 
 /** The files are written either way, so problems are listed but do not fail init. */
-function reportDoctor(cwd: string, out: Out): void {
-  const problems = runDoctor(cwd).checks.filter((c) => c.status !== 'ok');
+function reportDoctor(cwd: string, detection: Detection, out: Out): void {
+  const problems = runDoctor(cwd, detection.harnesses).checks.filter((c) => c.status !== 'ok');
   if (problems.length === 0) out('Doctor: OK');
   else out('Fix these before the first run ("npx ds-factory doctor" checks again):');
   for (const c of problems) out(`[${c.status.toUpperCase().padEnd(5)}] ${c.name}: ${c.detail}`);
+}
+
+/** What `doctor` needs to know about the configured harnesses. A broken config is reported by doctor itself. */
+export async function detectForDoctor(cwd: string, deps: SetupDeps): Promise<HarnessDetection[]> {
+  if (!isGitRepo(cwd)) return [];
+  const root = repoRootOf(cwd);
+  if (deps.detect) return (await deps.detect(root)).harnesses;
+  try {
+    return await detectConfigured(loadConfig(root), root);
+  } catch {
+    return [];
+  }
 }

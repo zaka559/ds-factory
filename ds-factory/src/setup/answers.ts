@@ -33,7 +33,7 @@ export function recommendedModels(harness: HarnessDetection): ModelChoice {
 
 /** undefined = unknown */
 export function designConnected(tool: string, mcp: McpServer[] | undefined): boolean | undefined {
-  return mcp?.some((s) => s.connected && designFor(s.name).tool === tool);
+  return mcp?.some((s) => s.connected && designFor(s.name).tool === designFor(tool).tool);
 }
 
 export function recommendedDesignTool(mcp: McpServer[] | undefined): string {

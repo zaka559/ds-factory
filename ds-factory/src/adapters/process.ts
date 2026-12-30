@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 
 interface ProcessOptions {
   cwd: string;
@@ -203,4 +204,13 @@ export function runShellLine(
       }, opts.timeoutMs);
     }
   });
+}
+
+export function commandExists(command: string): boolean {
+  const first = command.trim().split(/\s+/)[0]?.replace(/^"|"$/g, '') ?? '';
+  if (!first) return false;
+  if (first.includes('/') || first.includes('\\')) return fs.existsSync(first);
+  const finder = process.platform === 'win32' ? 'where' : 'which';
+  const res = spawnSync(finder, [first], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  return res.status === 0 && Boolean((res.stdout ?? '').trim());
 }

@@ -1,9 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnCommand } from '../adapters/process.js';
-import { commandExists } from '../commands/doctor.js';
+import { commandExists, spawnCommand } from '../adapters/process.js';
 import { CONFIG_REL } from '../core/config.js';
-import type { ProjectSection } from '../core/types.js';
+import type { ProjectConfig, ProjectSection } from '../core/types.js';
 import { joinCatalogue, type Catalogue } from './models.js';
 import type { Detection, HarnessDetection, HarnessName, McpServer, ModelInfo, RulesAnswers } from './types.js';
 
@@ -118,6 +117,13 @@ export async function detectSetup(cwd: string, deps: DetectDeps = realDeps): Pro
     (Object.keys(HARNESS_COMMANDS) as HarnessName[]).map((name) => detectHarness(name, HARNESS_COMMANDS[name], cwd, deps)),
   );
   return { harnesses, ...detectProject(cwd) };
+}
+
+/** The harnesses of an existing config, with their configured commands. Uses local data only. */
+export async function detectConfigured(config: ProjectConfig, cwd: string, deps: DetectDeps = realDeps): Promise<HarnessDetection[]> {
+  const local: DetectDeps = { run: deps.run, exists: deps.exists, readText: deps.readText };
+  const names = (Object.keys(HARNESS_COMMANDS) as HarnessName[]).filter((name) => config.harnesses[name]);
+  return Promise.all(names.map((name) => detectHarness(name, config.harnesses[name].command, cwd, local)));
 }
 
 const STYLING: Array<[string, string]> = [

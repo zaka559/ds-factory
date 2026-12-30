@@ -6,14 +6,15 @@ import YAML from 'yaml';
 import { initProject } from '../src/commands/init.js';
 import { loadConfig, validateConfig } from '../src/core/config.js';
 import { defaultAnswers, designFor, renderConfig, renderRules } from '../src/setup/render.js';
-import { describeDetection, recommendedAnswers, summarizeAnswers } from '../src/setup/answers.js';
+import { describeDetection, designConnected, recommendedAnswers, summarizeAnswers } from '../src/setup/answers.js';
 import { answersFromConfig, diffLines, updateConfigText } from '../src/setup/reconfigure.js';
 import { createBriefJob } from '../src/commands/brief.js';
 import { loadJob } from '../src/core/jobs.js';
 import { acquireRunLock } from '../src/core/lock.js';
+import { runDoctor } from '../src/commands/doctor.js';
 import { runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
 import type { Detection, HarnessDetection, ModelInfo, SetupAnswers, SetupFlags } from '../src/setup/types.js';
-import { detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
+import { detectConfigured, detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
 import { runCli, type CliDeps } from '../src/cli.js';
 import { commitAll, createTestEnv, gitOk, initGit, type TestEnv } from './helpers.js';
 import { isModelId, joinCatalogue, presetModels, visionCandidates, type Catalogue } from '../src/setup/models.js';
@@ -1014,4 +1015,62 @@ test('init --reconfigure: existing jobs keep their config', async () => {
     assert.equal(loadJob(dir, job.id).config.harnesses.opencode.models.smart, 'opencode/free-text');
     assert.equal(loadConfig(dir).harnesses.opencode.models.smart, 'p/x');
   });
+});
+
+// ---------------------------------------------------------------------------
+// doctor
+// ---------------------------------------------------------------------------
+
+test('doctor: warns about text-only design models and disconnected design tools', async () => {
+  await withDir(async (dir) => {
+    await cli(dir, ['init', '--yes', '--model-vision', 'opencode/free-text']);
+    const check = (name: string, harness: HarnessDetection) => runDoctor(dir, [harness]).checks.find((c) => c.name === name);
+
+    const vision = check('vision-models', OPENCODE);
+    assert.equal(vision?.status, 'warn');
+    assert.match(vision?.detail ?? '', /designer.*reviewer-design.*opencode\/free-text/);
+    assert.equal(check('vision-models', withModels(model('opencode/free-text', 0, undefined))), undefined);
+    assert.equal(check('vision-models', withModels()), undefined);
+
+    assert.equal(check('design-tool', OPENCODE)?.status, 'ok');
+    for (const mcp of [[], [{ name: 'pencil', connected: false }]]) {
+      const tool = check('design-tool', { ...OPENCODE, mcp });
+      assert.equal(tool?.status, 'warn');
+      assert.match(tool?.detail ?? '', /Pencil \(pen\.dev\).*OpenCode/);
+    }
+    assert.equal(check('design-tool', { ...OPENCODE, mcp: undefined }), undefined);
+    const errors = (r: ReturnType<typeof runDoctor>): string[] => r.checks.filter((c) => c.status === 'error').map((c) => c.name);
+    assert.deepEqual(errors(runDoctor(dir, [{ ...OPENCODE, mcp: [] }])), errors(runDoctor(dir)), 'the new checks only warn');
+    assert.ok(!runDoctor(dir).checks.some((c) => ['vision-models', 'design-tool'].includes(c.name)));
+
+    await cli(dir, ['init', '--reconfigure', '--yes', '--mode', 'session']);
+    assert.equal(check('vision-models', OPENCODE), undefined);
+    assert.equal(check('design-tool', { ...OPENCODE, mcp: [] }), undefined);
+  });
+});
+
+test('doctor: the tool name of older configs is recognised as Pencil', () => {
+  assert.equal(designConnected('pen.dev', [{ name: 'pencil', connected: true }]), true);
+  assert.equal(designConnected('pen.dev', [{ name: 'figma', connected: true }]), false);
+});
+
+test('doctor: problems say how to fix them, and the CLI passes on what it detected', async () => {
+  await withDir(async (dir) => {
+    const none = machine(absent(OPENCODE), absent(CLAUDE));
+    await cli(dir, ['init', '--yes'], { detect: async () => none });
+    fs.writeFileSync(configFile(dir), fs.readFileSync(configFile(dir), 'utf8').replace('command: opencode', 'command: no-such-opencode'));
+    const details = new Map(runDoctor(dir).checks.map((c) => [c.name, c.detail]));
+    assert.match(details.get('harness:opencode') ?? '', /https:\/\/opencode\.ai\/docs\//);
+    assert.match(details.get('models') ?? '', /ds-factory init --reconfigure/);
+    const res = await cli(dir, ['doctor'], { detect: async () => machine({ ...OPENCODE, mcp: [] }, absent(CLAUDE)) });
+    assert.match(res.out, /\[WARN \] design-tool/);
+  });
+});
+
+test('doctor: harnesses are checked with their configured command and without the network', async () => {
+  const { deps, calls } = fakeDeps({}, { fetchCatalogue: async () => assert.fail('network') });
+  const config = validateConfig(YAML.parse(OLD_CONFIG.replace('command: opencode', 'command: my-opencode').replace('  claude-code:', '  other:').replace('harness: claude-code', 'harness: other')));
+  const found = await detectConfigured(config, '.', deps);
+  assert.deepEqual(found.map((h) => h.name), ['opencode']);
+  assert.ok(calls.length > 0 && calls.every((c) => c.startsWith('my-opencode ')));
 });

@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { CONFIG_REL, REFERENCES_REL, RULES_REL, loadConfig } from '../core/config.js';
+import { commandExists } from '../adapters/process.js';
+import { CONFIG_REL, REFERENCES_REL, RULES_REL, loadConfig, resolveRole } from '../core/config.js';
 import { currentBranch, gitIdentity, hasHead, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { verifySkillPins } from '../core/skills.js';
 import { githubProblems } from '../sources/github.js';
+import { HARNESS_LABELS, NOT_CONNECTED, designConnected } from '../setup/answers.js';
+import type { HarnessDetection, HarnessName } from '../setup/types.js';
 import type { ProjectConfig } from '../core/types.js';
+
+export { commandExists };
 
 // createRequire is needed because this package is ESM.
 const require = createRequire(import.meta.url);
@@ -22,15 +26,6 @@ interface DoctorCheck {
 interface DoctorReport {
   ok: boolean;
   checks: DoctorCheck[];
-}
-
-export function commandExists(command: string): boolean {
-  const first = command.trim().split(/\s+/)[0]?.replace(/^"|"$/g, '') ?? '';
-  if (!first) return false;
-  if (first.includes('/') || first.includes('\\')) return fs.existsSync(first);
-  const finder = process.platform === 'win32' ? 'where' : 'which';
-  const res = spawnSync(finder, [first], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
-  return res.status === 0 && Boolean((res.stdout ?? '').trim());
 }
 
 const PLACEHOLDER_RE = /provider\/(fast|smart|vision)-model|your-|replace|placeholder/i;
@@ -56,7 +51,13 @@ function chromiumInstalled(): { ok: boolean; detail: string } {
   }
 }
 
-export function runDoctor(cwd: string): DoctorReport {
+const INSTALL_HELP: Record<HarnessName, string> = {
+  opencode: 'https://opencode.ai/docs/',
+  'claude-code': 'https://code.claude.com/docs/en/setup',
+};
+
+/** Without `harnesses` (what detection found), the vision and design tool checks are left out. */
+export function runDoctor(cwd: string, harnesses: HarnessDetection[] = []): DoctorReport {
   const checks: DoctorCheck[] = [];
   const add = (name: string, status: DoctorStatus, detail: string): void => {
     checks.push({ name, status, detail });
@@ -113,10 +114,13 @@ export function runDoctor(cwd: string): DoctorReport {
       if (seen.has(harness.command)) continue;
       seen.add(harness.command);
       const exists = commandExists(harness.command);
-      add(`harness:${name}`, exists ? 'ok' : 'error', `command "${harness.command}" ${exists ? 'found' : 'not found in PATH'}`);
+      const link = Object.hasOwn(INSTALL_HELP, name) ? INSTALL_HELP[name as HarnessName] : undefined;
+      const help = link ? `. Install it: ${link}` : '';
+      add(`harness:${name}`, exists ? 'ok' : 'error', `command "${harness.command}" ${exists ? 'found' : `not found in PATH${help}`}`);
     }
     const modelCheck = modelIdsConfigured(config);
-    add('models', modelCheck.ok ? 'ok' : 'error', modelCheck.ok ? 'All harness model ids are set' : modelCheck.problems.join('; '));
+    add('models', modelCheck.ok ? 'ok' : 'error', modelCheck.ok ? 'All harness model ids are set' : `${modelCheck.problems.join('; ')}. Run "npx ds-factory init --reconfigure"`);
+    for (const check of designChecks(config, harnesses)) add(check.name, check.status, check.detail);
 
     add('references', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'ok' : 'error', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'docs/references exists' : 'docs/references is missing (run "ds-factory init")');
     add('rules', fs.existsSync(path.join(repoRoot, RULES_REL)) ? 'ok' : 'warn', fs.existsSync(path.join(repoRoot, RULES_REL)) ? 'docs/rules.md exists' : 'docs/rules.md is missing (run "ds-factory init" or create it)');
@@ -145,6 +149,33 @@ export function runDoctor(cwd: string): DoctorReport {
   add('skills', pins.ok ? 'ok' : 'error', pins.ok ? 'All pinned skills match skills.lock.json' : pins.errors.join('; '));
 
   return { ok: checks.every((c) => c.status !== 'error'), checks };
+}
+
+/** Only for roles that ds-factory runs itself: in chat mode the person's own chat decides. Missing data is not a problem. */
+function designChecks(config: ProjectConfig, harnesses: HarnessDetection[]): DoctorCheck[] {
+  const checks: DoctorCheck[] = [];
+  const blind: string[] = [];
+  for (const role of ['designer', 'reviewer-design'] as const) {
+    const { harnessName, mode, modelId } = resolveRole(config, role);
+    const model = harnesses.find((h) => h.name === harnessName)?.models.find((m) => m.id === modelId);
+    if (mode === 'cli' && model?.vision === false) blind.push(`${role} uses ${modelId}`);
+  }
+  if (blind.length > 0) {
+    const detail = `These roles look at images, but their model accepts text only: ${blind.join('; ')}. Run "npx ds-factory init --reconfigure"`;
+    checks.push({ name: 'vision-models', status: 'warn', detail });
+  }
+  const designer = resolveRole(config, 'designer');
+  const harness = harnesses.find((h) => h.name === designer.harnessName);
+  const connected = designer.mode === 'cli' && harness ? designConnected(config.design.tool, harness.mcp) : undefined;
+  if (harness && connected !== undefined) {
+    const where = `in ${HARNESS_LABELS[harness.name]}`;
+    checks.push(
+      connected
+        ? { name: 'design-tool', status: 'ok', detail: `${config.design.tool} is connected ${where}` }
+        : { name: 'design-tool', status: 'warn', detail: `${config.design.tool} is not connected ${where}. Add its MCP server there. ${NOT_CONNECTED}` },
+    );
+  }
+  return checks;
 }
 
 function staticChecks(): DoctorCheck[] {
