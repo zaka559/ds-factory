@@ -237,8 +237,11 @@ test('dashboard page: the copy button is an icon with a name, the active view is
       const board = await box('.board');
       assert.ok(tabs.y + tabs.height <= board.y, 'tabs above the board');
       assert.ok(board.x <= 1, 'board starts at the left edge');
-      await page.click('[data-filter="finished"]');
-      assert.match(await page.innerText('#main'), /No job is finished yet/);
+      assert.deepEqual(await page.locator('[data-filter]').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.filter)), ['all', 'you', 'agents']);
+      const mark = await box('.col:first-child .col-head i');
+      assert.equal(mark.width, mark.height, 'the column color is a square');
+      await page.click('[data-filter="agents"]');
+      assert.match(await page.innerText('#main'), /The agents have no jobs right now/);
       await page.fill('#search', ids[1]);
       await page.click('[data-filter="you"]');
       assert.equal(await page.locator('.col').count(), 1);

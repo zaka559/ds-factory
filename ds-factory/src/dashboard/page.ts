@@ -58,7 +58,7 @@ export const PAGE = String.raw`<!doctype html>
   .board.some { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
   .col { min-width: 0; padding: 6px; border-radius: 12px; background: var(--field); }
   .col-head { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 4px; }
-  .col-head i { width: 3px; height: 16px; border-radius: 2px; background: var(--tone); }
+  .col-head i { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--tone); }
   .col-head h2 { font-size: 14px; }
   .cards { display: grid; gap: 7px; }
   .cards:not(:empty) { margin-top: 4px; }
@@ -223,7 +223,6 @@ const FILTERS = {
   all: { name: 'All jobs', icon: 'board', test: () => true, none: '' },
   you: { name: 'Needs you', icon: 'person', test: isYours, none: 'Nothing needs you right now' },
   agents: { name: 'With agents', icon: 'bolt', test: (job) => !isYours(job) && !isFinished(job), none: 'The agents have no jobs right now' },
-  finished: { name: 'Finished', icon: 'check', test: isFinished, none: 'No job is finished yet' },
 };
 
 function where(job) {
@@ -244,7 +243,6 @@ const ICONS = {
   board: '<path d="M2 3h3.5v10H2zM6.5 3H10v6.5H6.5zM11 3h3v8h-3z"/>',
   person: '<circle cx="8" cy="5" r="2.7"/><path d="M2.5 14c.5-3 2.7-4.5 5.5-4.5s5 1.5 5.5 4.5"/>',
   bolt: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>',
-  check: '<circle cx="8" cy="8" r="6"/><path d="m5.5 8.2 1.8 1.8 3.2-3.6"/>',
   copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/>',
 };
 const ring = (part) => '<svg class="ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="var(--line)"/>' +
