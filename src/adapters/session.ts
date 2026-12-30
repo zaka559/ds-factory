@@ -16,6 +16,16 @@ function readText(file: string): string {
   try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
 }
 
+function renderSessionCommand(req: AgentRequest, promptFile: string, out?: string): string | undefined {
+  if (!req.sessionCommand) return undefined;
+  return req.sessionCommand
+    .replaceAll('{prompt}', promptFile)
+    .replaceAll('{output}', out ?? '')
+    .replaceAll('{role}', req.role)
+    .replaceAll('{model}', req.modelId)
+    .replaceAll('{cwd}', req.cwd);
+}
+
 export async function runSessionAgent(req: AgentRequest): Promise<AgentResult> {
   ensureDir(req.logDir);
   const promptFile = path.join(req.logDir, `prompt-${req.role}-${Date.now()}.md`);
@@ -23,6 +33,7 @@ export async function runSessionAgent(req: AgentRequest): Promise<AgentResult> {
   const out = req.outputPath ? path.resolve(req.outputPath) : undefined;
   const beforeMtime = out ? statMtime(out) : 0;
   const beforeText = out ? readText(out) : '';
+  const sessionCommand = renderSessionCommand(req, promptFile, out);
   const instruction = [
     `# ds-factory session handoff`,
     ``,
@@ -34,16 +45,21 @@ export async function runSessionAgent(req: AgentRequest): Promise<AgentResult> {
     `2. Follow it exactly.`,
     out ? `3. Write the required artifact to: ${out}` : `3. Produce the artifact described in the prompt.`,
     `4. When the artifact is saved, ds-factory will continue automatically.`,
+    ...(sessionCommand ? ['', '## Suggested command', '```sh', sessionCommand, '```'] : []),
     ``,
     `Prompt file: ${promptFile}`,
     ...(out ? [`Expected output: ${out}`] : []),
   ].join('\n');
   const instructionFile = path.join(req.logDir, `session-${req.role}-${Date.now()}.md`);
   fs.writeFileSync(instructionFile, instruction, 'utf8');
-  console.log(`\n[ds-factory] SESSION MODE (${req.role})`);
-  console.log(`[ds-factory] Read prompt: ${promptFile}`);
-  if (out) console.log(`[ds-factory] Write output: ${out}`);
-  console.log(`[ds-factory] Waiting for artifact...`);
+  console.log([
+    '',
+    `[ds-factory] SESSION MODE (${req.role})`,
+    `[ds-factory] Prompt: ${promptFile}`,
+    ...(out ? [`[ds-factory] Output: ${out}`] : []),
+    ...(sessionCommand ? [`[ds-factory] Command: ${sessionCommand}`] : []),
+    `[ds-factory] Waiting for artifact...`,
+  ].join('\n'));
 
   const started = Date.now();
   while (Date.now() - started < req.timeoutMs) {

@@ -75,6 +75,7 @@ export function parsePlan(markdown: string): PlanTask[] {
   if (!block) throw new Error('plan.md is missing a fenced JSON block with "tasks"');
   const tasksRaw = block.tasks as unknown[];
   if (tasksRaw.length === 0) throw new Error('plan must contain at least one task');
+  if (tasksRaw.length > 6) throw new Error('plan must contain at most 6 tasks (one shippable slice; split into next jobs)');
   const tasks: PlanTask[] = [];
   const seen = new Set<string>();
   for (const raw of tasksRaw) {

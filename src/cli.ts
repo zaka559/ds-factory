@@ -10,6 +10,7 @@ import { listJobs, loadJob, resolveJob } from './core/jobs.js';
 import { isGitRepo, repoRootOf } from './core/git.js';
 import { parsePlan } from './core/contracts.js';
 import { runFactory } from './core/engine.js';
+import { JOBS_REL } from './core/config.js';
 import {
   approveJob,
   feedbackJob,
@@ -20,6 +21,8 @@ import {
   retryJob,
 } from './commands/actions.js';
 import { startDashboard } from './dashboard/server.js';
+import { writeHandoff } from './commands/handoff.js';
+import { migrateLayout } from './commands/migrate-layout.js';
 import type { Job } from './core/types.js';
 
 interface CliIO {
@@ -42,6 +45,9 @@ Usage:
   ds-factory retry <job>
   ds-factory reject <job> -m "..."
   ds-factory reply <job> -m "..."
+  ds-factory handoff [job] [--note "..."]
+  ds-factory prompt [job]
+  ds-factory migrate-layout
   ds-factory dashboard [--port 4317]
 
 Human checkpoints:
@@ -54,7 +60,7 @@ Job references:
 
 Common flow:
   ds-factory init --new            # or: ds-factory init   (existing project)
-  # edit ds-factory/config.yaml, add mood-board files to ds-factory/references/
+  # edit .ds-factory/config.yaml, add mood-board files to docs/references/
   ds-factory brief brief.md
   ds-factory run                   # intake -> plan -> waits at plan-review
   ds-factory approve 0001          # plan approved -> design T1 is queued
@@ -150,11 +156,11 @@ function stageHint(job: Job): string[] {
   const lines: string[] = [];
   switch (job.stage) {
     case 'plan-review':
-      lines.push(`Review plan: ds-factory/jobs/${job.id}/plan.md`);
+      lines.push(`Review plan: .ds-factory/jobs/${job.id}/plan.md`);
       lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
       break;
     case 'design-review':
-      lines.push(`Review design for current task ${job.taskIndex + 1}: ds-factory/jobs/${job.id}/design/`);
+      lines.push(`Review design for current task ${job.taskIndex + 1}: .ds-factory/jobs/${job.id}/design/`);
       lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
       break;
     case 'needs-info':
@@ -211,7 +217,7 @@ function printStatus(job: Job): string[] {
 
 function taskProgress(repoRoot: string, job: Job): string {
   try {
-    const planFile = path.join(repoRoot, 'ds-factory', 'jobs', job.id, 'plan.md');
+    const planFile = path.join(repoRoot, JOBS_REL, job.id, 'plan.md');
     if (!fs.existsSync(planFile)) return '';
     const tasks = parsePlan(fs.readFileSync(planFile, 'utf8'));
     return `${Object.keys(job.taskApprovals).length}/${tasks.length} tasks approved`;
@@ -257,13 +263,14 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
           ...(typeof base === 'string' ? { base } : {}),
         });
         io.out(`ds-factory initialized in ${result.repoRoot}`);
-        io.out(`  config: ${result.configCreated ? 'created ds-factory/config.yaml' : 'ds-factory/config.yaml kept'}`);
-        io.out(`  references: ${result.referencesCreated ? 'created ds-factory/references/README.md' : 'ds-factory/references/README.md kept'}`);
+        io.out(`  config: ${result.configCreated ? 'created .ds-factory/config.yaml' : '.ds-factory/config.yaml kept'}`);
+        io.out(`  references: ${result.referencesCreated ? 'created docs/references/README.md' : 'docs/references/README.md kept'}`);
+        io.out(`  briefs: ${result.briefsCreated ? 'created docs/briefs/' : 'docs/briefs/ kept'}`);
         io.out(`  .gitignore: ${result.gitignoreUpdated.length ? `added ${result.gitignoreUpdated.join(', ')}` : 'already up to date'}`);
         io.out(`  git: ${result.committed ? 'initial commit created' : 'no commit created'}`);
         if (result.labels) io.out('  GitHub labels: ready');
         for (const note of result.notes) io.out(`  - ${note}`);
-        if (result.configCreated) io.out('Next: edit ds-factory/config.yaml (model ids!), run "ds-factory doctor", and add mood-board files to ds-factory/references/.');
+        if (result.configCreated) io.out('Next: edit .ds-factory/config.yaml (model ids!), run "ds-factory doctor", and add logo/references to docs/references/.');
         return 0;
       }
       case 'doctor': {
@@ -380,6 +387,58 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         const query = requirePositional(parsed, 0, 'job id');
         const res = await replyJob(process.cwd(), query, requireMessage(parsed));
         io.out(res.message);
+        return 0;
+      }
+      case 'handoff': {
+        const parsed = parseArgs(rest, new Set(['--message', '--note']));
+        const jobRef = parsed.positionals[0];
+        const note = typeof parsed.flags['--note'] === 'string'
+          ? parsed.flags['--note']
+          : (typeof parsed.flags['--message'] === 'string' ? parsed.flags['--message'] : undefined);
+        const res = writeHandoff(process.cwd(), jobRef, note);
+        io.out(`Handoff written: ${res.path}`);
+        if (res.jobId) io.out(`Job: ${res.jobId}`);
+        io.out('Next session: read docs/handoff-current.md and continue from "Next".');
+        return 0;
+      }
+      case 'migrate-layout': {
+        const res = migrateLayout(process.cwd());
+        io.out(`Migrated layout in ${res.repoRoot}`);
+        for (const m of res.moves) io.out(`  ${m.moved ? 'moved' : 'skip'}: ${m.from} -> ${m.to}${m.skipped ? ` (${m.skipped})` : ''}`);
+        if (!res.moves.length) io.out('  nothing to move');
+        io.out(`  gitignore updated: ${res.gitignoreUpdated ? 'yes' : 'no'}`);
+        io.out(`  job worktree paths updated: ${res.jobWorktreesUpdated}`);
+        return 0;
+      }
+      case 'prompt': {
+        const parsed = parseArgs(rest, new Set());
+        const query = parsed.positionals[0] ?? '1';
+        const cwd = process.cwd();
+        const job = resolveJob(cwd, query);
+        const dir = path.join(repoRootOf(cwd), '.ds-factory', 'jobs', job.id);
+        io.out(`Job: ${job.id}`);
+        io.out(`Stage: ${job.stage}`);
+        const next: string[] = [];
+        if (job.stage === 'plan-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
+        else if (job.stage === 'design-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
+        else if (job.stage === 'needs-info') next.push(`ds-factory reply ${job.id} -m "..."`);
+        else if (job.stage === 'needs-human') next.push(`ds-factory retry ${job.id}`, `ds-factory feedback ${job.id} -m "..."`);
+        else if (job.stage !== 'done' && job.stage !== 'rejected') next.push(`ds-factory run ${job.id}`);
+        if (next.length) io.out(`Next:\n${next.join('\n')}`);
+        if (job.stage === 'plan') io.out(`Expected output: ${path.join(dir, 'plan.md')}`);
+        if (job.stage === 'design') {
+          const plan = fs.existsSync(path.join(dir, 'plan.md')) ? parsePlan(fs.readFileSync(path.join(dir, 'plan.md'), 'utf8')) : [];
+          const task = plan[job.taskIndex];
+          if (task) {
+            io.out(`Expected notes: ${path.join(dir, 'design', task.id, 'notes.md')}`);
+            io.out(`Expected previews: ${path.join(dir, 'design', task.id, 'previews')}`);
+          }
+        }
+        if (job.stage === 'spec') io.out(`Expected output: ${path.join(dir, 'spec.md')}`);
+        if (job.stage === 'build') io.out(`Expected output: ${path.join(dir, 'build.md')}`);
+        if (job.stage === 'review') io.out(`Expected output: ${path.join(dir, `round-${job.round}`, 'review-*.md')}`);
+        io.out(`Handoff: ${path.join(repoRootOf(cwd), 'docs', 'handoff-current.md')}`);
+        io.out(`Session mode: read the role prompt printed by "ds-factory run" and write the expected artifact.`);
         return 0;
       }
       case 'dashboard': {

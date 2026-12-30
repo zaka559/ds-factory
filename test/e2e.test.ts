@@ -207,7 +207,7 @@ test('e2e local happy path: plan approval, per-task design approvals, spec, buil
       assert.equal(gitOut(wt, ['status', '--porcelain']), '');
       assert.deepEqual(rolesOf(env), ['intake', 'planner', 'designer']);
       assert.match(latestPrompt(repo, id, 'designer'), /DS_FACTORY_TASK=T1/);
-      assert.match(latestPrompt(repo, id, 'designer'), /ds-factory[\\/]references/);
+      assert.match(latestPrompt(repo, id, 'designer'), /docs[\\/]references/);
 
       // Approve T1 -> T2 queued; design hash not set yet.
       const t1 = await approveJob(repo, id);
@@ -866,7 +866,7 @@ test('e2e parallel review failure: completed verdict is retained, retry reruns o
 // Violations
 // ---------------------------------------------------------------------------
 
-test('e2e references violation: planner touching ds-factory/references escalates; restored references + retry resume', async () => {
+test('e2e references violation: planner touching docs/references escalates; restored references + retry resume', async () => {
   const env = createTestEnv('ds-factory-e2e-');
   try {
     const repo = createFixtureRepo(env, { delivery: 'local' });
@@ -877,11 +877,11 @@ test('e2e references violation: planner touching ds-factory/references escalates
       await drive(repo, id);
 
       let cur = readJob(repo, id);
-      const tampered = path.join(repo, 'ds-factory', 'references', 'tampered-by-agent.txt');
+      const tampered = path.join(repo, 'docs', 'references', 'tampered-by-agent.txt');
       assert.equal(cur.stage, 'needs-human');
       assert.equal(cur.reason, 'agent-violation');
       assert.equal(cur.resumeStage, 'plan');
-      assert.match(cur.error ?? '', /references-modified: ds-factory\/references changed during an agent run/);
+      assert.match(cur.error ?? '', /references-modified: docs\/references changed during an agent run/);
       assert.equal(cur.round, 1);
       assert.ok(fs.existsSync(tampered));
       assert.deepEqual(rolesOf(env), ['intake', 'planner']);

@@ -11,8 +11,8 @@ export function packageRoot(): string {
 
 const ROLE_SKILLS: Record<Role, string[]> = {
   intake: [],
-  planner: ['ui-ux-pro-max'],
-  designer: ['frontend-design', 'ui-ux-pro-max'],
+  planner: ['ui-research'],
+  designer: ['frontend-design', 'emil-design-eng'],
   'spec-writer': ['to-spec'],
   builder: ['frontend-ui-engineering'],
   'reviewer-code': ['code-review-and-quality'],

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { CONFIG_REL, REFERENCES_REL, loadConfig } from '../core/config.js';
+import { CONFIG_REL, REFERENCES_REL, RULES_REL, loadConfig } from '../core/config.js';
 import { currentBranch, gitUserConfigured, hasHead, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { verifySkillPins } from '../core/skills.js';
 import { githubReady, hasGithubRemote } from '../sources/github.js';
@@ -109,7 +109,11 @@ export function runDoctor(cwd: string): DoctorReport {
     const modelCheck = modelIdsConfigured(config);
     add('models', modelCheck.ok ? 'ok' : 'error', modelCheck.ok ? 'All harness model ids are set' : modelCheck.problems.join('; '));
 
-    add('references', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'ok' : 'error', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'ds-factory/references exists' : 'ds-factory/references is missing (run "ds-factory init")');
+    add('references', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'ok' : 'error', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'docs/references exists' : 'docs/references is missing (run "ds-factory init")');
+    add('rules', fs.existsSync(path.join(repoRoot, RULES_REL)) ? 'ok' : 'warn', fs.existsSync(path.join(repoRoot, RULES_REL)) ? 'docs/rules.md exists' : 'docs/rules.md is missing (run "ds-factory init" or create it)');
+    add('agents-md', fs.existsSync(path.join(repoRoot, 'AGENTS.md')) ? 'ok' : 'warn', fs.existsSync(path.join(repoRoot, 'AGENTS.md')) ? 'AGENTS.md exists' : 'AGENTS.md is missing (recommended for agent sessions)');
+    const oldPaths = ['ds-factory/config.yaml', 'ds-factory/jobs', 'ds-factory/references', '.worktrees'].filter((p) => fs.existsSync(path.join(repoRoot, p)));
+    add('layout', oldPaths.length === 0 ? 'ok' : 'warn', oldPaths.length === 0 ? 'New layout (.ds-factory/ + docs/)' : `Old layout paths found: ${oldPaths.join(', ')}. Run "ds-factory migrate-layout".`);
 
     const commandCount = config.project.setup.length + config.project.checks.length;
     add('project-commands', 'ok', `setup: ${config.project.setup.length}, checks: ${config.project.checks.length}${config.project.dev ? ', dev configured' : ', dev not configured (browser smoke skipped)'}`);

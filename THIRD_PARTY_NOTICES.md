@@ -5,7 +5,8 @@ ds-factory bundles the following third-party skill documents under `skills/<name
 | Bundled skill | Upstream repository | Commit | License | License file in package |
 | --- | --- | --- | --- | --- |
 | `frontend-design` | [anthropics/skills](https://github.com/anthropics/skills) | `719bc4d770751e89b8937629f83a2f87bcdef070` | Apache-2.0 | `skills/frontend-design/LICENSE.txt` |
-| `ui-ux-pro-max` | [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | `c5bf3c9af7498dd38ffc0cf74b3c244208d42ea6` | MIT (SKILL.md + references only; helper scripts/data omitted) | `skills/ui-ux-pro-max/LICENSE` |
+| `ui-research` | [emilkowalski/skills](https://github.com/emilkowalski/skills) | `3ee2f065beba5b627beba0217d79d17b9c2a8423` | MIT | `skills/ui-research/LICENSE` |
+| `emil-design-eng` | [emilkowalski/skills](https://github.com/emilkowalski/skills) | `3ee2f065beba5b627beba0217d79d17b9c2a8423` | MIT | `skills/emil-design-eng/LICENSE` |
 | `to-spec` | [mattpocock/skills](https://github.com/mattpocock/skills) | `558baad362af1352fb24c7998d758ba15ed8d581` | MIT | `skills/to-spec/LICENSE` |
 | `frontend-ui-engineering` | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | `abeb209c43eb9fff62ab078d48c16d8d11d6257c` | MIT | `skills/frontend-ui-engineering/LICENSE` |
 | `code-review-and-quality` | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | `abeb209c43eb9fff62ab078d48c16d8d11d6257c` | MIT | `skills/code-review-and-quality/LICENSE` |
@@ -23,7 +24,7 @@ Source: <https://github.com/anthropics/skills>, commit `719bc4d770751e89b8937629
 
 The following skills are licensed under the MIT License. Their copyright notices are:
 
-- `ui-ux-pro-max`: Copyright (c) 2024 Next Level Builder (full text in `skills/ui-ux-pro-max/LICENSE`).
+- `ui-research`, `emil-design-eng`: Copyright (c) 2026 Emil Kowalski (full text in each skill's `LICENSE`).
 - `to-spec`: Copyright (c) 2026 Matt Pocock (full text in `skills/to-spec/LICENSE`).
 - `frontend-ui-engineering`, `code-review-and-quality`: Copyright (c) 2025 Addy Osmani (full text in each skill's `LICENSE`).
 - `accessibility`: Copyright (c) 2026 Addy Osmani (full text in `skills/accessibility/LICENSE`).
@@ -57,5 +58,5 @@ SOFTWARE.
 
 - `web-design-guidelines`: the upstream skill fetches guidelines from the network at run time. The bundled copy is self-contained: `references/command.md` is a pinned snapshot of the guidelines, and `SKILL.md` instructs the agent to read that local file instead of fetching from the network. `UPSTREAM_README.md` is retained for attribution.
 - `vercel-react-best-practices`: the bundled copy includes `SKILL.md`, `REFERENCE.md`, `rules/**`, `metadata.json` and `UPSTREAM_README.md` for attribution.
-- `ui-ux-pro-max`: only `SKILL.md`, `LICENSE` and the Markdown reference files that require no helper runtime are bundled. Upstream scripts and searchable data files are not included, and the role prompt tells agents not to run missing helper scripts.
+- `emil-design-eng`: bundled with `SKILL.md`, `RECIPES.md`, `TECHNIQUES.md`, and `LICENSE` (the full skill content referenced by `SKILL.md`).
 - `to-spec`: the upstream skill ships additional agent metadata (`agents/openai.yaml`) and may reference external issue trackers. The ds-factory's `spec-writer` role prompt overrides tracker, publishing and user-interview steps and writes only a local `spec.md`.

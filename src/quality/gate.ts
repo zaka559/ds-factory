@@ -48,7 +48,14 @@ interface GateReport {
 
 export function isProtectedPath(rel: string): boolean {
   const norm = rel.replace(/\\/g, '/');
-  return norm === 'ds-factory/config.yaml' || norm === 'ds-factory/references' || norm.startsWith('ds-factory/references/');
+  return (
+    norm === '.ds-factory/config.yaml' ||
+    norm === 'docs/rules.md' ||
+    norm === 'AGENTS.md' ||
+    norm === 'CLAUDE.md' ||
+    norm === 'docs/references' ||
+    norm.startsWith('docs/references/')
+  );
 }
 
 export function protectedChanges(worktree: string, baseSha: string, baseBranch?: string): string[] {

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, writeFileAtomic } from '../core/fs.js';
-import { CONFIG_REL, REFERENCES_REL, configPath } from '../core/config.js';
+import { BRIEFS_REL, CONFIG_REL, DESIGNS_REL, REFERENCES_REL, RULES_REL, configPath } from '../core/config.js';
 import { branchExists, currentBranch, git, gitUserConfigured, hasHead, isGitRepo, repoRootOf } from '../core/git.js';
 import { githubReady, ensureLabels } from '../sources/github.js';
 import type { ProjectSection } from '../core/types.js';
@@ -11,29 +11,112 @@ interface InitOptions {
   stack?: string;
   delivery?: 'auto' | 'github' | 'local';
   base?: string;
+  nonInteractive?: boolean;
 }
 
 interface InitResult {
   repoRoot: string;
   configCreated: boolean;
   referencesCreated: boolean;
+  briefsCreated: boolean;
   gitignoreUpdated: string[];
   committed: boolean;
   labels: boolean;
   notes: string[];
 }
 
-const GITIGNORE_ENTRIES = ['/ds-factory/jobs/', '/.worktrees/', '/node_modules/'];
+const GITIGNORE_ENTRIES = ['/.ds-factory/jobs/', '/.ds-factory/worktrees/', '/node_modules/', '/docs/handoff-current.md'];
 
 export const REFERENCES_README = `# ds-factory references (mood board)
 
-This folder is the ds-factory mood board. It is **user-managed and read-only for agents**.
+This folder is user-managed and read-only for agents.
 
-- Drop images (png, jpg, jpeg, webp, gif, svg), PDFs, and md/txt notes or link lists here.
-- Subfolders are allowed (for example \`brand/\`, \`competitors/\`, \`screens/\`).
-- The planner and designer read these files as inspiration. The designer records which ones it used in \`notes.md\`.
-- The ds-factory hashes this folder before and after every agent run. If anything here changes during a run, the job stops in \`needs-human\`. Restore the folder and run \`ds-factory retry <job>\`.
-- Do not put secrets or credentials here. Files here are copied into the git worktree and read by agents.
+Suggested structure:
+- brand/        (logo, brand guide, colors, typography)
+- inspiration/  (screenshots, competitor refs, UI examples)
+- exports/      (Figma/Pen exports, PDFs)
+- notes.md      (links and notes)
+
+Rules:
+- Put logo/brand assets and design references here before running jobs.
+- The planner/designer read these files as inspiration and record what they used.
+- ds-factory hashes this folder before/after every agent run. If it changes during a run, the job stops in \`needs-human\`.
+- Do not put secrets or credentials here.
+`;
+
+export const BRIEFS_README = `# Briefs
+
+Put human-written job briefs here (Markdown).
+
+Example:
+- docs/briefs/landing-page.md
+
+Create a job with:
+\`npx ds-factory brief docs/briefs/landing-page.md\`
+`;
+
+export const DESIGNS_README = `# Designs
+
+Human-facing design exports/links (optional).
+
+Runtime/approval design artifacts live in:
+- .ds-factory/jobs/<job-id>/design/T*/notes.md
+- .ds-factory/jobs/<job-id>/design/T*/previews/
+- .ds-factory/jobs/<job-id>/design/T*/ (source files such as .pen)
+
+Recommended:
+- Figma: keep editable in Figma, put link in notes.md, export previews.
+- Pen.dev/.pen: keep editable .pen in the job design task folder; optionally copy exports here.
+`;
+
+export const RULES_TEMPLATE = `# Project Rules
+
+## Must follow
+- Responses/artifacts short and direct. No filler. Token discipline.
+- Work only in requested scope.
+- Do not write \`docs/references/**\` or \`.ds-factory/config.yaml\`.
+
+## Coding conventions
+- Language/framework: <fill>
+- File/folder naming: <fill>
+- Component/module patterns: <fill>
+- State/data fetching: <fill>
+- Styling system/tokens: <fill>
+- Error/loading/empty handling: <fill>
+- Testing required: <fill>
+- Lint/format/typecheck commands: <fill>
+
+## May ignore
+- <fill>
+
+## Out of scope
+- <fill>
+
+## Future rules
+- <!-- Add new rules here. Keep each rule short and testable. -->
+`;
+
+export const AGENTS_TEMPLATE = `# AGENTS.md
+
+## Communication
+- Short, direct answers. No filler, no long recaps.
+- State result first, then key evidence/next step.
+
+## Project
+- Read \`docs/rules.md\` before design/build work.
+- Runtime state: \`.ds-factory/\`. Human docs/refs: \`docs/\`.
+- Do not write \`docs/references/**\` or \`.ds-factory/config.yaml\`.
+
+## Coding conventions
+- Follow \`docs/rules.md\` (source of truth for project conventions).
+- Add project-specific agent/workflow rules here when needed.
+
+## Quality
+- Run relevant checks before claiming done.
+- Keep diffs small and in scope.
+`;
+
+export const CLAUDE_TEMPLATE = `Read AGENTS.md and docs/rules.md before working.
 `;
 
 function yamlStr(value: string): string {
@@ -55,7 +138,7 @@ function detectProject(cwd: string): { project: ProjectSection; notes: string[] 
   const notes: string[] = [];
   const pkgFile = path.join(cwd, 'package.json');
   if (!fs.existsSync(pkgFile)) {
-    notes.push('No package.json found at the repo root; edit project.root/setup/checks/dev in ds-factory/config.yaml.');
+    notes.push(`No package.json found at the repo root; edit project.root/setup/checks/dev in ${CONFIG_REL}.`);
     return { project: { root: '.', setup: [], checks: [] }, notes };
   }
   let pkg: { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
@@ -122,12 +205,13 @@ export function renderConfig(project: ProjectSection, delivery: 'auto' | 'github
   lines.push('# Harnesses: the CLI command is run in headless mode by the adapter.');
   lines.push('# opencode -> `opencode run --format json --auto --model <id> ...`');
   lines.push('# claude-code -> `claude -p --output-format json --model <id>` (session resume uses --resume)');
-  lines.push('# mode: cli (default) spawns harness CLI; mode: session waits for you to write the artifact in your active OpenCode session.');
+  lines.push('# mode: session (default) waits for you to produce the artifact in your active OpenCode session; mode: cli spawns the harness CLI.');
   lines.push('# models map aliases (fast/smart/vision or any name you use in roles) to real model ids.');
   lines.push('default_harness: opencode');
   lines.push('harnesses:');
   lines.push('  opencode:');
   lines.push('    command: opencode');
+  lines.push('    mode: session');
   lines.push('    models:');
   lines.push('      fast: "provider/fast-model"   # REPLACE with a real OpenCode model id');
   lines.push('      smart: "provider/smart-model" # REPLACE; designer and reviewer-design need vision');
@@ -172,6 +256,21 @@ function updateGitignore(cwd: string): string[] {
     fs.writeFileSync(file, block, 'utf8');
   }
   return added;
+}
+
+function askYesNo(question: string): boolean {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+  // Simple synchronous prompt via readline is awkward here; keep non-blocking default.
+  // Non-interactive environments get printed guidance instead.
+  fs.writeFileSync(process.stdout.fd, `${question} [y/N] `);
+  try {
+    const buf = Buffer.alloc(16);
+    const bytes = fs.readSync(0, buf, 0, 16, null);
+    const ans = buf.toString('utf8', 0, bytes).trim().toLowerCase();
+    return ans === 'y' || ans === 'yes';
+  } catch {
+    return false;
+  }
 }
 
 export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
@@ -231,7 +330,7 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   if (fs.existsSync(configFile)) {
     notes.push(`${CONFIG_REL} already exists; left untouched.`);
     if (explicitBase) {
-      notes.push(`If ds-factory/config.yaml still has base_branch: "auto", set it to "${explicitBase}" so jobs use that branch.`);
+      notes.push(`If ${CONFIG_REL} still has base_branch: "auto", set it to "${explicitBase}" so jobs use that branch.`);
     }
   } else {
     ensureDir(path.dirname(configFile));
@@ -241,11 +340,53 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
 
   const refsDir = path.join(repoRoot, REFERENCES_REL);
   ensureDir(refsDir);
+  for (const sub of ['brand', 'inspiration', 'exports']) ensureDir(path.join(refsDir, sub));
   let referencesCreated = false;
   const refsReadme = path.join(refsDir, 'README.md');
   if (!fs.existsSync(refsReadme)) {
     writeFileAtomic(refsReadme, REFERENCES_README);
     referencesCreated = true;
+  }
+  const refsNotes = path.join(refsDir, 'notes.md');
+  if (!fs.existsSync(refsNotes)) {
+    writeFileAtomic(refsNotes, '# Reference notes\n\n- Add links to Figma/Pen files, brand guidelines, or inspiration here.\n');
+  }
+
+  const briefsDir = path.join(repoRoot, BRIEFS_REL);
+  ensureDir(briefsDir);
+  let briefsCreated = false;
+  const briefsReadme = path.join(briefsDir, 'README.md');
+  if (!fs.existsSync(briefsReadme)) {
+    writeFileAtomic(briefsReadme, BRIEFS_README);
+    briefsCreated = true;
+  }
+
+  const designsDir = path.join(repoRoot, DESIGNS_REL);
+  ensureDir(designsDir);
+  const designsReadme = path.join(designsDir, 'README.md');
+  if (!fs.existsSync(designsReadme)) writeFileAtomic(designsReadme, DESIGNS_README);
+
+  const rulesFile = path.join(repoRoot, RULES_REL);
+  if (!fs.existsSync(rulesFile)) {
+    ensureDir(path.dirname(rulesFile));
+    writeFileAtomic(rulesFile, RULES_TEMPLATE);
+  }
+  const agentsFile = path.join(repoRoot, 'AGENTS.md');
+  if (!fs.existsSync(agentsFile)) writeFileAtomic(agentsFile, AGENTS_TEMPLATE);
+  const claudeFile = path.join(repoRoot, 'CLAUDE.md');
+  if (!fs.existsSync(claudeFile)) writeFileAtomic(claudeFile, CLAUDE_TEMPLATE);
+
+  const interactive = !opts.nonInteractive && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  if (interactive) {
+    const hasLogo = askYesNo('Do you already have a logo/brand assets to add now?');
+    const hasRefs = askYesNo('Do you have design references (screenshots/Figma/Pen exports/links)?');
+    if (hasLogo || hasRefs) {
+      notes.push(`Add assets to ${REFERENCES_REL}/brand and references to ${REFERENCES_REL}/inspiration or ${REFERENCES_REL}/exports.`);
+    } else {
+      notes.push(`No references yet — add them later to ${REFERENCES_REL}/ (brand/, inspiration/, exports/).`);
+    }
+  } else {
+    notes.push(`References: put logo/brand assets in ${REFERENCES_REL}/brand/ and design references in ${REFERENCES_REL}/inspiration/ or ${REFERENCES_REL}/exports/.`);
   }
 
   const gitignoreUpdated = updateGitignore(repoRoot);
@@ -268,7 +409,7 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
       notes.push('Nothing new to commit.');
     }
   } else {
-    notes.push('Left changes uncommitted. Review and commit ds-factory/config.yaml, ds-factory/references/README.md and .gitignore yourself.');
+    notes.push(`Left changes uncommitted. Review and commit ${CONFIG_REL}, ${REFERENCES_REL}/README.md, docs/ and .gitignore yourself.`);
   }
 
   // New repo (or one without commits yet) with an explicit base: branch off the initial commit.
@@ -287,5 +428,5 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
     notes.push('Ensured GitHub labels: ds-factory, ds-factory:needs-info, ds-factory:needs-design, ds-factory:needs-human.');
   }
 
-  return { repoRoot, configCreated, referencesCreated, gitignoreUpdated, committed, labels, notes };
+  return { repoRoot, configCreated, referencesCreated, briefsCreated, gitignoreUpdated, committed, labels, notes };
 }

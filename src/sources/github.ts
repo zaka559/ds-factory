@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import type { Job, ProjectConfig } from '../core/types.js';
 import { quoteWinArg } from '../adapters/process.js';
-import { createJob, listJobs, nextJobId, worktreePath } from '../core/jobs.js';
+import { createJob, jobDir as resolveJobDir, listJobs, nextJobId, worktreePath } from '../core/jobs.js';
 import { writeFileAtomic } from '../core/fs.js';
 import { git, gitOut, resolveBaseBranch } from '../core/git.js';
+import { JOBS_REL } from '../core/config.js';
 
 export const LABEL_FACTORY = 'ds-factory';
 export const LABEL_NEEDS_INFO = 'ds-factory:needs-info';
@@ -190,17 +191,17 @@ export function discoverGithubJobs(
       '```',
       '',
     ].join('\n');
-    writeFileAtomic(path.join(repoRoot, 'ds-factory', 'jobs', job.id, 'issue.md'), md);
+    writeFileAtomic(path.join(resolveJobDir(repoRoot, job.id), 'issue.md'), md);
     // Persist author on a sidecar the intake role does not need to parse.
     writeFileAtomic(
-      path.join(repoRoot, 'ds-factory', 'jobs', job.id, 'issue-meta.json'),
+      path.join(resolveJobDir(repoRoot, job.id), 'issue-meta.json'),
       `${JSON.stringify({ number: issue.number, author: author ?? null, url: issue.url, title: issue.title }, null, 2)}\n`,
     );
     created.push(job);
     existingIssues.add(issue.number);
   }
   if (created.length > 0) {
-    writeFileAtomic(path.join(repoRoot, 'ds-factory', 'jobs', '.last-discovery'), `${JSON.stringify(created.map((j) => j.id))}\n`);
+    writeFileAtomic(path.join(repoRoot, JOBS_REL, '.last-discovery'), `${JSON.stringify(created.map((j) => j.id))}\n`);
   }
   return { created, errors };
 }

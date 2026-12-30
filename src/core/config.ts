@@ -11,10 +11,13 @@ import type {
 } from './types.js';
 import { ROLES } from './types.js';
 
-export const CONFIG_REL = 'ds-factory/config.yaml';
-export const REFERENCES_REL = 'ds-factory/references';
-export const JOBS_REL = 'ds-factory/jobs';
-export const WORKTREES_REL = '.worktrees';
+export const CONFIG_REL = '.ds-factory/config.yaml';
+export const REFERENCES_REL = 'docs/references';
+export const RULES_REL = 'docs/rules.md';
+export const JOBS_REL = '.ds-factory/jobs';
+export const WORKTREES_REL = '.ds-factory/worktrees';
+export const BRIEFS_REL = 'docs/briefs';
+export const DESIGNS_REL = 'docs/designs';
 
 export function configPath(repoRoot: string): string {
   return path.join(repoRoot, CONFIG_REL);
@@ -89,14 +92,21 @@ export function validateConfig(raw: unknown): ProjectConfig {
     if (Object.keys(models).length === 0) {
       throw new Error(`harnesses.${name}.models must define at least one model`);
     }
-    const modeRaw = h.mode ?? 'cli';
+    const modeRaw = h.mode ?? 'session';
     if (modeRaw !== 'cli' && modeRaw !== 'session') {
       throw new Error(`harnesses.${name}.mode must be "cli" or "session"`);
+    }
+    let sessionCfg: { command?: string } | undefined;
+    if (h.session !== undefined) {
+      const s = requireObject(h.session, `harnesses.${name}.session`);
+      if (s.command !== undefined) sessionCfg = { command: requireString(s.command, `harnesses.${name}.session.command`) };
+      else sessionCfg = {};
     }
     harnesses[name] = {
       command: requireString(h.command, `harnesses.${name}.command`),
       mode: modeRaw,
       models,
+      ...(sessionCfg ? { session: sessionCfg } : {}),
       ...(h.extra_args !== undefined
         ? { extra_args: stringArray(h.extra_args, `harnesses.${name}.extra_args`) }
         : {}),
@@ -178,6 +188,7 @@ interface ResolvedRole {
   command: string;
   extraArgs: string[];
   modelId: string;
+  sessionCommand?: string;
 }
 
 export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
@@ -191,9 +202,10 @@ export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
   }
   return {
     harnessName,
-    mode: harness.mode ?? 'cli',
+    mode: harness.mode ?? 'session',
     command: harness.command,
     extraArgs: harness.extra_args ?? [],
     modelId,
+    ...(harness.session?.command ? { sessionCommand: harness.session.command } : {}),
   };
 }

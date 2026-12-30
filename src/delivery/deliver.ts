@@ -5,6 +5,7 @@ import { verifyDesignApprovals } from '../core/approvals.js';
 import { git, currentBranch, worktreeClean, localMerge, removeWorktree, mergeBaseRemote } from '../core/git.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
 import { githubReady, runGh } from '../sources/github.js';
+import { jobDir as resolveJobDir } from '../core/jobs.js';
 
 interface DeliveryResult {
   ok: boolean;
@@ -72,7 +73,7 @@ export function ensureDraftPr(repoRoot: string, job: Job): DeliveryResult {
 }
 
 export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps = {}): Promise<DeliveryResult> {
-  const jobDir = path.join(repoRoot, 'ds-factory', 'jobs', job.id);
+  const jobDir = resolveJobDir(repoRoot, job.id);
   const approvals = verifyDesignApprovals(jobDir, job);
   if (!approvals.ok) {
     return fail('approval-invalid', `Approval hashes are invalid: ${approvals.errors.join('; ')}`);

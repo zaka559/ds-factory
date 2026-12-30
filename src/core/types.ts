@@ -57,9 +57,14 @@ export const WAITING_STAGES: Stage[] = [
 
 export const TERMINAL_STAGES: Stage[] = ['rejected', 'done'];
 
+export interface HarnessSessionConfig {
+  command?: string; // template printed in session mode; placeholders: {prompt} {output} {role} {model} {job} {cwd}
+}
+
 export interface HarnessConfig {
   command: string;
   mode?: 'cli' | 'session';
+  session?: HarnessSessionConfig;
   extra_args?: string[];
   models: Record<string, string>;
 }
@@ -185,6 +190,7 @@ export interface AgentRequest {
   command: string;
   extraArgs: string[];
   modelId: string;
+  sessionCommand?: string;
   sessionId?: string;
   timeoutMs: number;
   logDir: string;

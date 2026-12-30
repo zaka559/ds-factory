@@ -7,7 +7,8 @@ import { prepareRoleSkills, packageRoot, detectReact } from './skills.js';
 import { hashDirectory } from './hash.js';
 import { snapshotArtifacts, diffSnapshots, outsideScope } from './scope.js';
 import { worktreeSnapshot } from './git.js';
-import { saveJob } from './jobs.js';
+import { jobDir as resolveJobDir, saveJob } from './jobs.js';
+import { REFERENCES_REL } from './config.js';
 import { runAgent as defaultRunAgent } from '../adapters/index.js';
 
 export interface RoleSpec {
@@ -64,7 +65,7 @@ function agentTimeoutMs(): number {
 
 /**
  * Run one or more role agents for the same job, enforcing:
- * - ds-factory/references unchanged (hashed before/after),
+ * - docs/references unchanged (hashed before/after),
  * - worktree unchanged for non-builder roles,
  * - job-folder writes limited to the union of the roles' allowed scopes.
  */
@@ -74,9 +75,9 @@ export async function runAgentSpecs(
   specs: RoleSpec[],
   deps: RuntimeDeps,
 ): Promise<GuardedBatch> {
-  const jobDir = path.join(repoRoot, 'ds-factory', 'jobs', job.id);
+  const jobDir = resolveJobDir(repoRoot, job.id);
   const worktree = path.join(repoRoot, job.worktree);
-  const referencesDir = path.join(repoRoot, 'ds-factory', 'references');
+  const referencesDir = path.join(repoRoot, REFERENCES_REL);
   const logDir = path.join(jobDir, 'logs');
   const runAgent = deps.runAgent ?? defaultRunAgent;
 
@@ -122,6 +123,7 @@ export async function runAgentSpecs(
         command: resolved.command,
         extraArgs: resolved.extraArgs,
         modelId: resolved.modelId,
+        ...(resolved.sessionCommand ? { sessionCommand: resolved.sessionCommand } : {}),
         ...(spec.sessionId ? { sessionId: spec.sessionId } : {}),
         timeoutMs: agentTimeoutMs(),
         logDir,
@@ -159,7 +161,7 @@ export async function runAgentSpecs(
   const afterRefs = readReferencesHash(referencesDir);
   if (afterRefs.error) return { violation: `references-invalid: ${afterRefs.error}`, outcomes };
   if (afterRefs.hash !== beforeRefs.hash) {
-    return { violation: 'references-modified: ds-factory/references changed during an agent run', outcomes };
+    return { violation: 'references-modified: docs/references changed during an agent run', outcomes };
   }
 
   // Worktree check for non-builder roles.

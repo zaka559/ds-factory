@@ -60,7 +60,7 @@ export function hashTaskDir(taskDir: string): { hash: string; files: Record<stri
   return { hash: hashFileMap(files), files };
 }
 
-/** Hash every file under a directory (used for ds-factory/references). */
+/** Hash every file under a directory (used for docs/references). */
 export function hashDirectory(dir: string): string {
   const files: Record<string, string> = {};
   if (fs.existsSync(dir)) {

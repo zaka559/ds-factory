@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -88,7 +88,7 @@ function makeJob(repo: string, overrides: Partial<Job> = {}): Job {
     ...(overrides.issueUrl ? { issueUrl: overrides.issueUrl } : {}),
     baseBranch: 'main',
     baseSha,
-    worktree: `.worktrees/${id}`,
+    worktree: `.ds-factory/worktrees/${id}`,
     branch: `ds-factory/${id}`,
     config,
     deliveryMode: overrides.deliveryMode ?? 'local',
@@ -128,10 +128,12 @@ test('init --new: preset config, references, gitignore, initial commit; rerun ke
       const res = initProject(dir, { new: true, delivery: 'local' });
       assert.equal(res.configCreated, true);
       assert.equal(res.referencesCreated, true);
-      assert.deepEqual(res.gitignoreUpdated.sort(), ['/.worktrees/', '/ds-factory/jobs/', '/node_modules/']);
+      assert.equal(res.briefsCreated, true);
+      assert.deepEqual(res.gitignoreUpdated.sort(), ['/.ds-factory/jobs/', '/.ds-factory/worktrees/', '/docs/handoff-current.md', '/node_modules/']);
       assert.equal(res.committed, true);
       assert.equal(res.labels, false);
       assert.ok(res.notes.some((n) => /vite-react-ts preset/.test(n)));
+      assert.ok(res.notes.some((n) => /docs\/references\//.test(n)));
       assert.equal(isGitRepo(dir), true);
       assert.equal(currentBranch(dir), 'main');
       assert.equal(hasHead(dir), true);
@@ -159,16 +161,22 @@ test('init --new: preset config, references, gitignore, initial commit; rerun ke
       assert.ok(placeholders.problems.some((p) => /opencode\.models\.fast/.test(p)));
       assert.ok(placeholders.problems.some((p) => /opencode\.models\.smart/.test(p)));
 
-      const refsReadme = fs.readFileSync(path.join(dir, 'ds-factory', 'references', 'README.md'), 'utf8');
+      const refsReadme = fs.readFileSync(path.join(dir, 'docs', 'references', 'README.md'), 'utf8');
       assert.equal(refsReadme, REFERENCES_README);
       assert.match(refsReadme, /read-only for agents/i);
+      assert.ok(fs.existsSync(path.join(dir, 'docs', 'references', 'brand')));
+      assert.ok(fs.existsSync(path.join(dir, 'docs', 'references', 'inspiration')));
+      assert.ok(fs.existsSync(path.join(dir, 'docs', 'references', 'exports')));
+      assert.ok(fs.existsSync(path.join(dir, 'docs', 'references', 'notes.md')));
+      assert.ok(fs.existsSync(path.join(dir, 'docs', 'briefs', 'README.md')));
+      assert.ok(fs.existsSync(path.join(dir, 'docs', 'designs', 'README.md')));
       const gitignore = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
-      assert.ok(gitignore.includes('/ds-factory/jobs/'));
-      assert.ok(gitignore.includes('/.worktrees/'));
+      assert.ok(gitignore.includes('/.ds-factory/jobs/'));
+      assert.ok(gitignore.includes('/.ds-factory/worktrees/'));
       assert.ok(gitignore.includes('/node_modules/'));
 
       const before = {
-        config: fs.readFileSync(path.join(dir, 'ds-factory', 'config.yaml'), 'utf8'),
+        config: fs.readFileSync(path.join(dir, '.ds-factory', 'config.yaml'), 'utf8'),
         gitignore,
         head: gitOut(dir, ['rev-parse', 'HEAD']),
       };
@@ -176,9 +184,10 @@ test('init --new: preset config, references, gitignore, initial commit; rerun ke
       const again = initProject(dir, { new: true, delivery: 'local' });
       assert.equal(again.configCreated, false);
       assert.equal(again.referencesCreated, false);
+      assert.equal(again.briefsCreated, false);
       assert.deepEqual(again.gitignoreUpdated, []);
       assert.equal(again.committed, false);
-      assert.equal(fs.readFileSync(path.join(dir, 'ds-factory', 'config.yaml'), 'utf8'), before.config);
+      assert.equal(fs.readFileSync(path.join(dir, '.ds-factory', 'config.yaml'), 'utf8'), before.config);
       assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), before.gitignore);
       assert.equal(gitOut(dir, ['rev-parse', 'HEAD']), before.head);
       assert.equal(gitOut(dir, ['status', '--porcelain']), '');
@@ -229,7 +238,7 @@ test('init --base on an existing repo: validates and switches before writes; rej
 
       assert.throws(() => initProject(dir, { base: 'dev', delivery: 'local' }), /Base branch "dev" does not exist/);
       assert.throws(() => initProject(dir, { new: true, base: 'dev', delivery: 'local' }), /Base branch "dev" does not exist/);
-      assert.equal(fs.existsSync(path.join(dir, 'ds-factory')), false);
+      assert.equal(fs.existsSync(path.join(dir, '.ds-factory')), false);
       assert.equal(currentBranch(dir), 'main');
       assert.equal(worktreeClean(dir), true);
 
@@ -259,8 +268,8 @@ test('init: rejects unsupported stack and bad delivery option', async () => {
       assert.throws(() => initProject(newDir(env, 'bad-stack'), { new: true, stack: 'angular' }), /Unsupported --stack/);
       assert.throws(() => initProject(newDir(env, 'bad-delivery'), { new: true, delivery: 'ftp' as never }), /delivery must be/);
       // Validation happens before any files are written.
-      assert.equal(fs.existsSync(path.join(env.root, 'bad-stack', 'ds-factory')), false);
-      assert.equal(fs.existsSync(path.join(env.root, 'bad-delivery', 'ds-factory')), false);
+      assert.equal(fs.existsSync(path.join(env.root, 'bad-stack', '.ds-factory')), false);
+      assert.equal(fs.existsSync(path.join(env.root, 'bad-delivery', '.ds-factory')), false);
     });
   } finally {
     env.cleanup();
@@ -291,8 +300,8 @@ test('init existing: detects npm/pnpm/yarn commands, leaves changes uncommitted,
       assert.equal(cfg.delivery, 'auto');
       // Changes are left for the user to commit.
       const status = gitOut(npmDir, ['status', '--porcelain', '-uall']);
-      assert.match(status, /ds-factory\/config\.yaml/);
-      assert.match(status, /ds-factory\/references\/README\.md/);
+      assert.match(status, /\.ds-factory\/config\.yaml/);
+      assert.match(status, /docs\/references\/README\.md/);
       assert.match(status, /\.gitignore/);
       // Rerun keeps config and reports the kept state.
       const again = initProject(npmDir, { delivery: 'local' });
@@ -479,7 +488,7 @@ test('doctor: reports every check and flags placeholder model ids', async () => 
       assert.match(freshMap.get('models')?.detail ?? '', /provider\/smart-model/);
 
       // A configured base branch that does not exist locally is a doctor error.
-      const cfgFile = path.join(repo, 'ds-factory', 'config.yaml');
+      const cfgFile = path.join(repo, '.ds-factory', 'config.yaml');
       const originalCfg = fs.readFileSync(cfgFile, 'utf8');
       fs.writeFileSync(cfgFile, originalCfg.replace('max_rounds:', 'base_branch: "dev"\nmax_rounds:'));
       try {
@@ -551,7 +560,7 @@ test('brief: creates local jobs with copied brief and readable metadata', async 
       assert.equal(job.baseBranch, 'main');
       assert.equal(job.baseSha, gitOut(repo, ['rev-parse', 'main']));
       assert.equal(job.branch, 'ds-factory/0001-add-a-pricing-page');
-      assert.equal(job.worktree, '.worktrees/0001-add-a-pricing-page');
+      assert.equal(job.worktree, '.ds-factory/worktrees/0001-add-a-pricing-page');
       assert.equal(fs.readFileSync(path.join(jobDir(repo, job.id), 'brief.md'), 'utf8'), SAMPLE_BRIEF);
       // Job folder + job.json exist; job is discoverable and resolvable.
       assert.equal(loadJob(repo, job.id).title, job.title);
@@ -926,7 +935,7 @@ function setupGateJob(env: TestEnv, opts: GateFixtureOptions = {}) {
     baseBranch: 'main',
     baseSha,
     branch: `ds-factory/${jobId}`,
-    worktree: `.worktrees/${jobId}`,
+    worktree: `.ds-factory/worktrees/${jobId}`,
     config,
     deliveryMode: 'local',
     risk: 'low',
@@ -947,7 +956,7 @@ function setupGateJob(env: TestEnv, opts: GateFixtureOptions = {}) {
   if (opts.commit !== false) {
     fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
     fs.writeFileSync(path.join(wt, 'src', 'change.txt'), 'change\n');
-    if (opts.protectedChange) fs.appendFileSync(path.join(wt, 'ds-factory', 'config.yaml'), '\n# builder tampered\n');
+    if (opts.protectedChange) fs.appendFileSync(path.join(wt, '.ds-factory', 'config.yaml'), '\n# builder tampered\n');
     gitOk(wt, ['add', '-A']);
     gitOk(wt, ['commit', '-m', 'feat: change']);
   }
@@ -1178,8 +1187,8 @@ test('gate: structural failures (approval hashes, protected paths, dirty tree, m
       opts: { protectedChange: true },
       check: (r) => {
         assert.equal(r.approvalInvalid, false);
-        assert.deepEqual(r.evidence.protectedPaths, ['ds-factory/config.yaml']);
-        assert.ok(r.reasons.some((x) => x.startsWith('protected-path-modified: ds-factory/config.yaml')));
+        assert.deepEqual(r.evidence.protectedPaths, ['.ds-factory/config.yaml']);
+        assert.ok(r.reasons.some((x) => x.startsWith('protected-path-modified: .ds-factory/config.yaml')));
         assert.equal(r.evidence.commands.length, 0);
         assert.equal(r.evidence.browser?.skippedReason, 'structural checks failed');
       },
@@ -1233,8 +1242,8 @@ test('gate: protected-path check ignores protected files merged in from the base
     await env.run(async () => {
       const { repo, job, dir, baseSha } = setupGateJob(env, { dev: false, withOrigin: true });
       // Move main forward with a protected config/reference change and push it to origin.
-      fs.appendFileSync(path.join(repo, 'ds-factory', 'config.yaml'), '\n# upstream config change\n');
-      fs.appendFileSync(path.join(repo, 'ds-factory', 'references', 'README.md'), '\nUpstream mood-board note.\n');
+      fs.appendFileSync(path.join(repo, '.ds-factory', 'config.yaml'), '\n# upstream config change\n');
+      fs.appendFileSync(path.join(repo, 'docs', 'references', 'README.md'), '\nUpstream mood-board note.\n');
       commitAll(repo, 'chore: upstream config and references change');
       gitOk(repo, ['push', 'origin', 'main']);
       // Merge the new base into the job worktree (as GitHub delivery sync does).
@@ -1255,11 +1264,14 @@ test('gate: protected-path check ignores protected files merged in from the base
 });
 
 test('gate helpers: protected path matching and markdown builder', () => {
-  assert.equal(isProtectedPath('ds-factory/config.yaml'), true);
-  assert.equal(isProtectedPath('ds-factory/references/README.md'), true);
-  assert.equal(isProtectedPath('ds-factory/references/brand/logo.png'), true);
-  assert.equal(isProtectedPath('ds-factory/references'), true);
-  assert.equal(isProtectedPath('ds-factory/config.yaml.bak'), false);
+  assert.equal(isProtectedPath('.ds-factory/config.yaml'), true);
+  assert.equal(isProtectedPath('docs/references/README.md'), true);
+  assert.equal(isProtectedPath('docs/references/brand/logo.png'), true);
+  assert.equal(isProtectedPath('docs/references'), true);
+  assert.equal(isProtectedPath('docs/rules.md'), true);
+  assert.equal(isProtectedPath('AGENTS.md'), true);
+  assert.equal(isProtectedPath('CLAUDE.md'), true);
+  assert.equal(isProtectedPath('.ds-factory/config.yaml.bak'), false);
   assert.equal(isProtectedPath('src/config.yaml'), false);
   const evidence: GateEvidence = {
     round: 2,
@@ -1610,7 +1622,7 @@ test('cli: brief, run, status, approve, request-changes and dashboard wiring in 
         assert.match(run1Out, /\[0001-add-a-pricing-page\] intake/);
         assert.match(run1Out, /\[0001-add-a-pricing-page\] plan/);
         assert.match(run1Out, /stage: plan-review/);
-        assert.match(run1Out, /Review plan: ds-factory\/jobs\/0001-add-a-pricing-page\/plan\.md/);
+        assert.match(run1Out, /Review plan: \.ds-factory\/jobs\/0001-add-a-pricing-page\/plan\.md/);
 
         // Re-running a waiting job is a no-op with exit code 0.
         const wait = ioCapture();
@@ -1694,9 +1706,9 @@ test('cli: init + doctor through the CLI', async () => {
         assert.equal(await runCli(['init', '--new', '--delivery', 'local'], init.io), 0);
         const text = init.out.join('\n');
         assert.match(text, /ds-factory initialized in/);
-        assert.match(text, /config: created ds-factory\/config\.yaml/);
+        assert.match(text, /config: created \.ds-factory\/config\.yaml/);
         assert.match(text, /git: initial commit created/);
-        assert.match(text, /edit ds-factory\/config\.yaml \(model ids!\)/);
+        assert.match(text, /edit \.ds-factory\/config\.yaml \(model ids!\)/);
         const doctor = ioCapture();
         const code = await runCli(['doctor'], doctor.io);
         assert.equal(code, 1, 'placeholder model ids make doctor fail');
@@ -1708,5 +1720,6 @@ test('cli: init + doctor through the CLI', async () => {
     env.cleanup();
   }
 });
+
 
 

@@ -1,10 +1,11 @@
-# ds-factory
+﻿# ds-factory
 
 Small local runtime for UI/UX design + front-end delivery. Agents do the work; the runtime enforces state, approvals, hashes, gate, and delivery.
 
 - Human checkpoints are mandatory: approve the plan, then approve each design task (last approval = design sign-off).
 - Design stays in your MCP design tool; ds-factory stores previews, notes, and source link/path.
 - Per-project install (no global link). File-based state, git worktrees, one active run.
+- Clean project layout: `docs/` for human inputs, `.ds-factory/` for runtime state.
 - Local-first; GitHub delivery is optional.
 
 ## Requirements
@@ -33,7 +34,7 @@ npm install --save-dev ds-factory
 npx ds-factory init --new --delivery local --base dev
 ```
 
-`init --new` creates `main`, makes the initial commit, then creates/checks out `dev`. It writes `ds-factory/config.yaml`, `ds-factory/references/README.md`, and ignores `/ds-factory/jobs/`, `/.worktrees/`, `/node_modules/`.
+`init --new` creates `main`, makes the initial commit, then creates/checks out `dev`. It writes `.ds-factory/config.yaml`, `docs/references/` + `docs/briefs/` + `docs/designs/` scaffolding, and ignores `/.ds-factory/jobs/`, `/.ds-factory/worktrees/`, `/node_modules/`.
 
 ### Existing project
 
@@ -46,7 +47,7 @@ Init detects package manager/scripts and never overwrites existing ds-factory fi
 
 ## Configure
 
-Edit `ds-factory/config.yaml` (protected; agents cannot change it). Set real model IDs and base branch. Use `mode: session` if you want to produce role artifacts in your active OpenCode chat instead of spawning `opencode run`:
+Edit `.ds-factory/config.yaml` (protected; agents cannot change it). Set real model IDs and base branch. Default mode is `session`: you produce role artifacts in your active OpenCode chat. Set `mode: cli` if you want ds-factory to spawn the harness CLI.
 
 ```yaml
 base_branch: dev                  # auto | dev | main | ...
@@ -54,6 +55,7 @@ default_harness: opencode
 harnesses:
   opencode:
     command: opencode
+    mode: session
     models:
       fast: "opencode/deepseek-v4.1-flash-free"
       smart: "opencode/deepseek-v4.1-flash-free"
@@ -70,7 +72,7 @@ roles:
 delivery: local                   # local | github | auto
 ```
 
-Add mood-board files to `ds-factory/references/` (user-managed, read-only for agents), then:
+Add mood-board files to `docs/references/` (user-managed, read-only for agents), then:
 
 ```sh
 npx ds-factory doctor
@@ -130,7 +132,7 @@ npx ds-factory status <job>
 
 - Run `doctor` first; fix every ERROR.
 - Approvals are CLI/dashboard only (never GitHub comments).
-- `ds-factory/references/` is read-only for agents; changes during a run => `needs-human`.
+- `docs/references/` is read-only for agents; changes during a run => `needs-human`.
 - `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign`. Delivery/resume issue => fix cause, then `retry`.
 - Local delivery needs a clean checkout on `base_branch`. GitHub delivery needs `origin` + `gh auth login`.
 
@@ -143,3 +145,4 @@ npm test
 ```
 
 See `THIRD_PARTY_NOTICES.md` and `skills.lock.json` for vendored skill attributions.
+

@@ -13,6 +13,7 @@ import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
 import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
 import { acquireRunLock, withJobLockAsync } from './lock.js';
+import { writeHandoff } from '../commands/handoff.js';
 import {
   githubReady,
   discoverGithubJobs,
@@ -97,6 +98,11 @@ function escalate(repoRoot: string, job: Job, reason: string, opts: EscalateOpts
   if (opts.resumeStage) job.resumeStage = opts.resumeStage;
   else delete job.resumeStage;
   saveJob(repoRoot, job);
+  try {
+    writeHandoff(repoRoot, job.id, `dumbzone/needs-human: ${reason}${opts.error ? ` — ${opts.error}` : ''}`);
+  } catch {
+    /* best effort */
+  }
   syncGithubLabels(repoRoot, job, prev);
   const lines = [`ds-factory needs a human: \`${reason}\`.`];
   if (opts.question) lines.push('', `QUESTION: ${opts.question}`);
@@ -315,7 +321,7 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
     [
       `ds-factory design task **${task.id} — ${task.title}** is ready for human approval.`,
       '',
-      `Notes: \`ds-factory/jobs/${job.id}/design/${task.id}/notes.md\`; previews in \`ds-factory/jobs/${job.id}/design/${task.id}/previews/\`.`,
+      `Notes: \`.ds-factory/jobs/${job.id}/design/${task.id}/notes.md\`; previews in \`.ds-factory/jobs/${job.id}/design/${task.id}/previews/\`.`,
       '',
       `Approve locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``,
     ].join('\n'),

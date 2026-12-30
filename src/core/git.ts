@@ -67,7 +67,7 @@ export function resolveBaseBranch(repoRoot: string, config: Pick<ProjectConfig, 
   if (config.base_branch && config.base_branch !== 'auto') {
     if (!branchExists(repoRoot, config.base_branch)) {
       throw new Error(
-        `Base branch "${config.base_branch}" from ds-factory/config.yaml does not exist locally. Create it (for example "git switch -c ${config.base_branch}") or set base_branch: auto.`,
+        `Base branch "${config.base_branch}" from .ds-factory/config.yaml does not exist locally. Create it (for example "git switch -c ${config.base_branch}") or set base_branch: auto.`,
       );
     }
     return config.base_branch;

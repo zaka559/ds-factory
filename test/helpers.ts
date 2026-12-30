@@ -223,11 +223,13 @@ function fixtureConfig(opts: FixtureRepoOptions = {}): string {
   lines.push('harnesses:');
   lines.push('  opencode:');
   lines.push(`    command: ${JSON.stringify(harnessCommand)}`);
+  lines.push('    mode: cli');
   lines.push('    models:');
   lines.push('      fast: "fake-fast"');
   lines.push('      smart: "fake-smart"');
   lines.push('  claude-code:');
   lines.push(`    command: ${JSON.stringify(harnessCommand)}`);
+  lines.push('    mode: cli');
   lines.push('    models:');
   lines.push('      fast: "haiku"');
   lines.push('      smart: "opus"');
@@ -251,11 +253,13 @@ function fixtureConfig(opts: FixtureRepoOptions = {}): string {
 export function createFixtureRepo(env: TestEnv, opts: FixtureRepoOptions = {}): string {
   const repo = env.repo;
   initGit(repo);
-  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n/ds-factory/jobs/\n/.worktrees/\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n/.ds-factory/jobs/\n/.ds-factory/worktrees/\n/docs/handoff-current.md\n');
   fs.writeFileSync(path.join(repo, 'README.md'), '# Fixture app\n');
-  fs.mkdirSync(path.join(repo, 'ds-factory', 'references'), { recursive: true });
-  fs.writeFileSync(path.join(repo, 'ds-factory', 'references', 'README.md'), '# references\n');
-  fs.writeFileSync(path.join(repo, 'ds-factory', 'config.yaml'), fixtureConfig(opts));
+  fs.mkdirSync(path.join(repo, 'docs', 'references'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs', 'references', 'README.md'), '# references\n');
+  fs.mkdirSync(path.join(repo, 'docs', 'briefs'), { recursive: true });
+  fs.mkdirSync(path.join(repo, '.ds-factory'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.ds-factory', 'config.yaml'), fixtureConfig(opts));
   fs.writeFileSync(path.join(repo, 'check-gate.mjs'), GATE_CHECK_SCRIPT);
   if (opts.dev) fs.writeFileSync(path.join(repo, 'server.mjs'), DEV_SERVER_SCRIPT);
   commitAll(repo, 'chore: fixture baseline');

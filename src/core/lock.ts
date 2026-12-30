@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ensureDir } from './fs.js';
+import { JOBS_REL } from './config.js';
 
 interface LockData {
   pid: number;
@@ -67,7 +68,7 @@ export function tryAcquireLock(lockPath: string): LockHandle | null {
 }
 
 function runLockPath(repoRoot: string): string {
-  return path.join(repoRoot, 'ds-factory', 'jobs', '.run.lock');
+  return path.join(repoRoot, JOBS_REL, '.run.lock');
 }
 
 export function acquireRunLock(repoRoot: string): LockHandle {

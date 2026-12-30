@@ -7,11 +7,17 @@
       "license": "Apache-2.0",
       "treeHash": "41fd2b98b45443285e053223fd12fa082ce534173e2e3075d96838e52f8b44f2"
     },
-    "ui-ux-pro-max": {
-      "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
-      "commit": "c5bf3c9af7498dd38ffc0cf74b3c244208d42ea6",
-      "license": "MIT (SKILL.md + references only; helper scripts/data omitted)",
-      "treeHash": "924ed39cf511f7fb0d1a58c8c56d3e30481b4b5188d005b1959c13d95d1e8e37"
+    "ui-research": {
+      "repo": "emilkowalski/skills",
+      "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
+      "license": "MIT",
+      "treeHash": "afb48d5e9c8f998612af53ddb5c160eb33d6d2b2e13600b036a25b166990aa9f"
+    },
+    "emil-design-eng": {
+      "repo": "emilkowalski/skills",
+      "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
+      "license": "MIT",
+      "treeHash": "ae96d7cd9ff0db2ed2bf6e4ab8885e00ef24db9b3181e27cbb4927050ac37880"
     },
     "to-spec": {
       "repo": "mattpocock/skills",

@@ -1,0 +1,87 @@
+import path from 'node:path';
+import { ensureDir, writeFileAtomic } from '../core/fs.js';
+import { currentBranch, repoRootOf } from '../core/git.js';
+import { resolveJob } from '../core/jobs.js';
+import type { Job } from '../core/types.js';
+
+export const HANDOFF_REL = path.join('docs', 'handoff-current.md');
+
+function fmtList(items: string[]): string {
+  if (items.length === 0) return '- (none)';
+  return items.map((i) => `- ${i}`).join('\n');
+}
+
+export function renderHandoff(job: Job | undefined, repoRoot: string, note?: string): string {
+  const now = new Date().toISOString();
+  const branch = (() => {
+    try { return currentBranch(repoRoot); } catch { return '(unknown)'; }
+  })();
+  const next: string[] = [];
+  if (job) {
+    if (job.stage === 'plan-review') next.push(`Review plan: .ds-factory/jobs/${job.id}/plan.md`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
+    else if (job.stage === 'design-review') next.push(`Review design: .ds-factory/jobs/${job.id}/design/`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
+    else if (job.stage === 'needs-info') next.push(`Reply: ds-factory reply ${job.id} -m "..."`);
+    else if (job.stage === 'needs-human') next.push(`Inspect: ds-factory status ${job.id} --json`, `Then: ds-factory retry ${job.id} OR ds-factory feedback ${job.id} -m "..."`);
+    else next.push(`Continue: ds-factory run ${job.id}`);
+  } else {
+    next.push('State the next command/action here.');
+  }
+
+  return [
+    '# Handoff (current)',
+    '',
+    `- Timestamp: ${now}`,
+    `- Repo: ${repoRoot}`,
+    `- Branch: ${branch}`,
+    `- Job: ${job ? `${job.id} (${job.title})` : '(none)'}`,
+    `- Stage/status: ${job ? job.stage : '(n/a)'}`,
+    `- Reason: ${job?.reason ?? '(none)'}`,
+    `- Error: ${job?.error ?? '(none)'}`,
+    '',
+    '## Goal',
+    job ? job.title : '(fill in)',
+    '',
+    '## Done',
+    job
+      ? fmtList([
+          `Stage: ${job.stage}`,
+          `Round: ${job.round}/${job.config.max_rounds}`,
+          `Worktree: ${job.worktree || '(none)'}`,
+        ])
+      : '- (fill in)',
+    '',
+    '## Not done / blocked',
+    note ? `- ${note}` : (job?.reason ? `- ${job.reason}` : '- (fill in)'),
+    '',
+    '## Next (copy/paste)',
+    fmtList(next),
+    '',
+    '## Key files',
+    fmtList(
+      job
+        ? [
+            `.ds-factory/jobs/${job.id}/job.json`,
+            ...(job.stage.startsWith('plan') ? [`.ds-factory/jobs/${job.id}/plan.md`] : []),
+            ...(job.stage.includes('design') ? [`.ds-factory/jobs/${job.id}/design/`] : []),
+            'docs/handoff-current.md',
+          ]
+        : ['docs/handoff-current.md'],
+    ),
+    '',
+    '## Risks / decisions',
+    '- Handoff overwrites this file each time. Trust repo/job state if conflict.',
+    '',
+  ].join('\n');
+}
+
+export function writeHandoff(cwd: string, jobRef?: string, note?: string): { path: string; jobId?: string } {
+  const repoRoot = repoRootOf(cwd);
+  let job: Job | undefined;
+  if (jobRef) {
+    job = resolveJob(repoRoot, jobRef);
+  }
+  const outPath = path.join(repoRoot, HANDOFF_REL);
+  ensureDir(path.dirname(outPath));
+  writeFileAtomic(outPath, renderHandoff(job, repoRoot, note));
+  return { path: outPath, jobId: job?.id };
+}

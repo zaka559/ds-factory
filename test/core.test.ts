@@ -64,7 +64,7 @@ function fakeJob(overrides: Partial<Job> = {}): Job {
     baseBranch: 'main',
     baseSha: 'a'.repeat(40),
     branch: 'ds-factory/0001-demo',
-    worktree: '.worktrees/0001-demo',
+    worktree: '.ds-factory/worktrees/0001-demo',
     config,
     deliveryMode: 'local',
     taskIndex: 0,
@@ -317,7 +317,7 @@ test('jobs: ids, path safety and resolution', () => {
     assert.throws(() => safeJoin(dir, '/etc/passwd'), /Absolute/);
     assert.throws(() => safeJoin(dir, 'a/../../x'), /escapes/);
 
-    const base = { baseBranch: 'main', baseSha: 'f'.repeat(40), worktree: '.worktrees/x', branch: 'ds-factory/x', config };
+    const base = { baseBranch: 'main', baseSha: 'f'.repeat(40), worktree: '.ds-factory/worktrees/x', branch: 'ds-factory/x', config };
     const j1 = createJob(dir, { ...base, id: '0001-first', title: 'First', source: 'local', deliveryMode: 'local' });
     createJob(dir, { ...base, id: '0002-second', title: 'Second', source: 'local', deliveryMode: 'local' });
     createJob(dir, { ...base, id: '0003-github', title: 'GitHub', source: 'github', issue: 77, deliveryMode: 'github' });
@@ -377,8 +377,8 @@ test('skills: pins verify, tampering fails, role mapping and prompt injection', 
   const pins = verifySkillPins();
   assert.equal(pins.ok, true, pins.errors.join('; '));
   assert.deepEqual(skillsForRole('intake'), []);
-  assert.deepEqual(skillsForRole('planner'), ['ui-ux-pro-max']);
-  assert.deepEqual(skillsForRole('designer'), ['frontend-design', 'ui-ux-pro-max']);
+  assert.deepEqual(skillsForRole('planner'), ['ui-research']);
+  assert.deepEqual(skillsForRole('designer'), ['frontend-design', 'emil-design-eng']);
   assert.deepEqual(skillsForRole('builder'), ['frontend-ui-engineering']);
   assert.deepEqual(skillsForRole('builder', { react: true }), ['frontend-ui-engineering', 'vercel-react-best-practices']);
   assert.deepEqual(skillsForRole('reviewer-design'), ['web-design-guidelines', 'accessibility']);
@@ -416,9 +416,9 @@ test('skills: pins verify, tampering fails, role mapping and prompt injection', 
   try {
     const prepared = prepareRoleSkills('planner', jobDir);
     assert.equal(prepared.length, 1);
-    assert.equal(prepared[0].name, 'ui-ux-pro-max');
-    assert.ok(fs.existsSync(path.join(jobDir, 'skills', 'ui-ux-pro-max', 'SKILL.md')));
-    assert.ok(prepared[0].text.includes('ui-ux-pro-max') || prepared[0].text.length > 100);
+    assert.equal(prepared[0].name, 'ui-research');
+    assert.ok(fs.existsSync(path.join(jobDir, 'skills', 'ui-research', 'SKILL.md')));
+    assert.ok(prepared[0].text.includes('ui-research') || prepared[0].text.length > 100);
   } finally {
     fs.rmSync(jobDir, { recursive: true, force: true });
   }
@@ -426,8 +426,8 @@ test('skills: pins verify, tampering fails, role mapping and prompt injection', 
 
 test('prompts: markers, contracts, write scope and skill text for every role', () => {
   const repoRoot = tmpDir();
-  const jobDir = path.join(repoRoot, 'ds-factory', 'jobs', '0001-demo');
-  const refsDir = path.join(repoRoot, 'ds-factory', 'references');
+  const jobDir = path.join(repoRoot, '.ds-factory', 'jobs', '0001-demo');
+  const refsDir = path.join(repoRoot, 'docs', 'references');
   fs.mkdirSync(jobDir, { recursive: true });
   fs.mkdirSync(refsDir, { recursive: true });
   fs.writeFileSync(path.join(refsDir, 'brand.png'), 'x');
@@ -455,7 +455,7 @@ test('prompts: markers, contracts, write scope and skill text for every role', (
         repoRoot,
         job,
         jobDir,
-        worktree: path.join(repoRoot, '.worktrees', '0001-demo'),
+        worktree: path.join(repoRoot, '.ds-factory/worktrees', '0001-demo'),
         referencesDir: refsDir,
         skills: skill(`skill-for-${role}`),
         task,
@@ -475,7 +475,7 @@ test('prompts: markers, contracts, write scope and skill text for every role', (
       repoRoot,
       job,
       jobDir,
-      worktree: path.join(repoRoot, '.worktrees', '0001-demo'),
+      worktree: path.join(repoRoot, '.ds-factory/worktrees', '0001-demo'),
       referencesDir: refsDir,
       skills: skill('frontend-design'),
       task,
@@ -493,7 +493,7 @@ test('prompts: markers, contracts, write scope and skill text for every role', (
       repoRoot,
       job,
       jobDir,
-      worktree: path.join(repoRoot, '.worktrees', '0001-demo'),
+      worktree: path.join(repoRoot, '.ds-factory/worktrees', '0001-demo'),
       referencesDir: refsDir,
       skills: skill('frontend-ui-engineering'),
       tasks,
@@ -507,7 +507,7 @@ test('prompts: markers, contracts, write scope and skill text for every role', (
       repoRoot,
       job,
       jobDir,
-      worktree: path.join(repoRoot, '.worktrees', '0001-demo'),
+      worktree: path.join(repoRoot, '.ds-factory/worktrees', '0001-demo'),
       referencesDir: refsDir,
       skills: skill('code-review-and-quality'),
       tasks,
@@ -521,7 +521,7 @@ test('prompts: markers, contracts, write scope and skill text for every role', (
       repoRoot,
       job,
       jobDir,
-      worktree: path.join(repoRoot, '.worktrees', '0001-demo'),
+      worktree: path.join(repoRoot, '.ds-factory/worktrees', '0001-demo'),
       referencesDir: refsDir,
       skills: [],
       tasks,
