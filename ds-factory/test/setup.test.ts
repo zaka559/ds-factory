@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import YAML from 'yaml';
+import { initProject } from '../src/commands/init.js';
+import { loadConfig, validateConfig } from '../src/core/config.js';
+import { defaultAnswers, designFor, renderConfig, renderRules } from '../src/setup/render.js';
+import type { SetupAnswers } from '../src/setup/types.js';
 import { detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
 import { createTestEnv } from './helpers.js';
 import { isModelId, joinCatalogue, presetModels, visionCandidates, type Catalogue } from '../src/setup/models.js';
@@ -226,6 +231,102 @@ test('detect: the whole setup lists OpenCode, then Claude Code, and the project'
     assert.deepEqual(found.harnesses.map((h) => [h.name, h.installed]), [['opencode', true], ['claude-code', false]]);
     assert.deepEqual(found.project, { root: '.', setup: [], checks: [] });
     assert.ok(found.notes.some((n) => /No package\.json/.test(n)));
+  } finally {
+    env.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+const PROJECT = { root: '.', setup: ['npm ci'], checks: ['npm run lint', 'npm test'] };
+
+function answersWith(patch: Partial<SetupAnswers> = {}): SetupAnswers {
+  return {
+    ...defaultAnswers(PROJECT),
+    harnesses: [{ name: 'opencode', models: { fast: 'p/f', smart: 'p/s', vision: 'p/v' } }],
+    ...patch,
+  };
+}
+const parseConfig = (answers: SetupAnswers) => validateConfig(YAML.parse(renderConfig(answers)));
+const CLAUDE_ANSWERS = { harnesses: [{ name: 'claude-code' as const, models: { fast: 'haiku', smart: 'opus', vision: 'opus' } }], defaultHarness: 'claude-code' as const };
+
+test('render config: only selected harnesses, explicit mode and model aliases', () => {
+  const config = parseConfig(answersWith());
+  assert.deepEqual(Object.keys(config.harnesses), ['opencode']);
+  assert.equal(config.harnesses.opencode.mode, 'cli');
+  assert.deepEqual(config.harnesses.opencode.models, { fast: 'p/f', smart: 'p/s', vision: 'p/v' });
+  assert.match(renderConfig(answersWith({ mode: 'session' })), /mode: session/);
+});
+
+test('render config: designer roles use the vision model', () => {
+  const roles = Object.fromEntries(Object.entries(parseConfig(answersWith()).roles).map(([role, r]) => [role, r?.model]));
+  assert.deepEqual(roles, {
+    intake: 'fast',
+    planner: 'smart',
+    designer: 'vision',
+    'spec-writer': 'smart',
+    builder: 'smart',
+    'reviewer-code': 'smart',
+    'reviewer-design': 'vision',
+    approver: 'smart',
+  });
+});
+
+test('render config: Claude Code gets a permission mode only when it runs unattended', () => {
+  assert.deepEqual(parseConfig(answersWith(CLAUDE_ANSWERS)).harnesses['claude-code'].extra_args, ['--permission-mode', 'auto']);
+  assert.equal(parseConfig(answersWith({ ...CLAUDE_ANSWERS, mode: 'session' })).harnesses['claude-code'].extra_args, undefined);
+});
+
+test('render config: typed text survives YAML', () => {
+  assert.equal(parseConfig(answersWith({ design: designFor('My "tool": #1') })).design.tool, 'My "tool": #1');
+});
+
+test('design tools: known names get their own notes', () => {
+  assert.equal(designFor('plugin:x:figma').tool, 'Figma');
+  assert.equal(designFor('penpot').tool, 'Penpot');
+  assert.equal(designFor('pencil').tool, 'Pencil (pen.dev)');
+  assert.equal(designFor('pen.dev').tool, 'Pencil (pen.dev)');
+  assert.equal(designFor('Sketch').tool, 'Sketch');
+  assert.match(designFor('pencil').notes, /\.pen file/);
+  assert.match(designFor('figma').notes, /file link/);
+  for (const name of ['pencil', 'figma', 'penpot', 'Sketch']) assert.match(designFor(name).notes, /raster PNG\/JPG\/WebP previews/);
+});
+
+test('render rules: no blanks reach the agents', () => {
+  const empty = renderRules({}, { root: '.', setup: [], checks: [] });
+  assert.doesNotMatch(empty, /<fill/);
+  assert.doesNotMatch(empty, /^- [^:\n]+:\s*$/m);
+  assert.doesNotMatch(empty, /^## .*\n+(?=#|$(?![\s\S]))/m, 'no empty sections');
+  const full = renderRules({ type: 'Web app', platforms: 'Responsive web', stack: 'Next.js', styling: 'Tailwind CSS' }, PROJECT);
+  assert.match(full, /^- Project type: Web app$/m);
+  assert.match(full, /^- Platforms: Responsive web$/m);
+  assert.match(full, /^- Frontend tech stack: Next\.js$/m);
+  assert.match(full, /^- Styling\/UI: Tailwind CSS$/m);
+  assert.match(full, /^- Lint\/format\/typecheck commands: `npm run lint`, `npm test`$/m);
+});
+
+test('initProject: writes the given answers and keeps existing rules', async () => {
+  const env = createTestEnv('ds-factory-answers-');
+  try {
+    await env.run(() => {
+      const dir = path.join(env.root, 'app');
+      fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'docs', 'rules.md'), 'mine\n');
+      const answers = answersWith({ baseBranch: 'dev', delivery: 'auto', rules: { type: 'Web app' } });
+      initProject(dir, { answers });
+      const config = loadConfig(dir);
+      assert.equal(config.base_branch, 'dev');
+      assert.equal(config.delivery, 'auto');
+      assert.deepEqual(config.project, PROJECT);
+      assert.equal(config.harnesses.opencode.models.smart, 'p/s');
+      assert.equal(fs.readFileSync(path.join(dir, 'docs', 'rules.md'), 'utf8'), 'mine\n');
+
+      const other = path.join(env.root, 'other');
+      initProject(other, { answers });
+      assert.match(fs.readFileSync(path.join(other, 'docs', 'rules.md'), 'utf8'), /Project type: Web app/);
+    });
   } finally {
     env.cleanup();
   }

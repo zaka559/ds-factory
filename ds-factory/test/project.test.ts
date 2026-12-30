@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { initProject, renderConfig, REFERENCES_README } from '../src/commands/init.js';
+import { initProject, REFERENCES_README } from '../src/commands/init.js';
+import { defaultAnswers, renderConfig } from '../src/setup/render.js';
 import { runDoctor, modelIdsConfigured, commandExists } from '../src/commands/doctor.js';
 import { createBriefJob } from '../src/commands/brief.js';
 import { runCli } from '../src/cli.js';
@@ -153,12 +154,12 @@ test('init --new: preset config, references, gitignore, initial commit; rerun ke
       assert.equal(config.merge_method, 'squash');
       assert.equal(config.default_harness, 'opencode');
       assert.equal(config.harnesses.opencode.models.fast, 'provider/fast-model');
-      assert.equal(config.harnesses['claude-code'].models.smart, 'opus');
-      assert.equal(config.roles.designer?.model, 'smart');
+      assert.deepEqual(Object.keys(config.harnesses), ['opencode']);
+      assert.equal(config.roles.designer?.model, 'vision');
 
       const placeholders = modelIdsConfigured(config);
       assert.equal(placeholders.ok, false);
-      assert.equal(placeholders.problems.length, 2);
+      assert.equal(placeholders.problems.length, 3);
       assert.ok(placeholders.problems.some((p) => /opencode\.models\.fast/.test(p)));
       assert.ok(placeholders.problems.some((p) => /opencode\.models\.smart/.test(p)));
 
@@ -426,15 +427,15 @@ test('init: local delivery works without a git identity, GitHub delivery require
 });
 
 test('renderConfig: output round-trips through config validation', () => {
-  const text = renderConfig(
-    {
+  const text = renderConfig({
+    ...defaultAnswers({
       root: '.',
       setup: ['npm ci'],
       checks: ['npm run lint', 'npm run build'],
       dev: { command: 'npm run dev -- --port {port}', url: 'http://127.0.0.1:{port}' },
-    },
-    'github',
-  );
+    }),
+    delivery: 'github',
+  });
   assert.ok(text.includes('delivery: github'));
   assert.ok(text.includes('must contain {port}'));
   assert.ok(text.includes('base_branch: "auto"'));
@@ -442,15 +443,7 @@ test('renderConfig: output round-trips through config validation', () => {
   assert.ok(/provider\/fast-model/.test(text));
   assert.ok(text.includes('max_rounds: 3'));
 
-  const devText = renderConfig(
-    {
-      root: '.',
-      setup: ['npm ci'],
-      checks: ['npm run build'],
-    },
-    'local',
-    'dev',
-  );
+  const devText = renderConfig({ ...defaultAnswers({ root: '.', setup: ['npm ci'], checks: ['npm run build'] }), baseBranch: 'dev' });
   assert.ok(devText.includes('base_branch: "dev"'));
   const parsed = validateConfig({
     project: { root: '.', setup: [], checks: [] },

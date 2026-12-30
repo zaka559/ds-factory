@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, writeFileAtomic } from '../core/fs.js';
 import { detectProject } from '../setup/detect.js';
+import { defaultAnswers, renderConfig, renderRules } from '../setup/render.js';
+import type { SetupAnswers } from '../setup/types.js';
 import { BRIEFS_REL, CONFIG_REL, DESIGNS_REL, REFERENCES_REL, RULES_REL, configPath, loadConfig } from '../core/config.js';
 import { branchExists, currentBranch, git, gitIdentity, hasHead, isGitRepo, repoRootOf, setPlaceholderAuthor } from '../core/git.js';
 import { ensureLabels, githubProblems, NEEDS_AUTHOR } from '../sources/github.js';
@@ -12,7 +14,8 @@ interface InitOptions {
   stack?: string;
   delivery?: 'auto' | 'github' | 'local';
   base?: string;
-  nonInteractive?: boolean;
+  /** Left out = placeholder models and detected project commands. */
+  answers?: SetupAnswers;
 }
 
 interface InitResult {
@@ -70,36 +73,6 @@ Recommended:
 - Pen.dev/.pen: keep editable .pen in the job design task folder; optionally copy exports here.
 `;
 
-export const RULES_TEMPLATE = `# Project Rules
-
-## Must follow
-- Responses/artifacts short and direct. No filler. Token discipline.
-- Work only in requested scope.
-- Do not write \`docs/references/**\` or \`.ds-factory/config.yaml\`.
-
-## Coding conventions
-- Project type: <fill e.g. website, web app, mobile app, desktop app>
-- Platforms: <fill e.g. responsive web, iOS, Android>
-- Frontend tech stack: <fill e.g. TypeScript, React, Vite>
-- Styling/UI: <fill e.g. Tailwind, shadcn/ui, tokens>
-- File/folder naming: <fill>
-- Component/module patterns: <fill>
-- State/data fetching: <fill>
-- Routing: <fill>
-- Error/loading/empty handling: <fill>
-- Testing required: <fill>
-- Lint/format/typecheck commands: <fill>
-
-## May ignore
-- <fill>
-
-## Out of scope
-- <fill>
-
-## Future rules
-- <!-- Add new rules here. Keep each rule short and testable. -->
-`;
-
 export const AGENTS_TEMPLATE = `# AGENTS.md
 
 ## Communication
@@ -123,85 +96,13 @@ export const AGENTS_TEMPLATE = `# AGENTS.md
 export const CLAUDE_TEMPLATE = `Read AGENTS.md and docs/rules.md before working.
 `;
 
-function yamlStr(value: string): string {
-  return JSON.stringify(value);
-}
-
-function yamlList(items: string[]): string {
-  return `[${items.map(yamlStr).join(', ')}]`;
-}
-
-function newProjectPreset(): ProjectSection {
+export function newProjectPreset(): ProjectSection {
   return {
     root: '.',
     setup: ['npm install'],
     checks: ['npm run lint', 'npm run build'],
     dev: { command: 'npm run dev -- --port {port}', url: 'http://127.0.0.1:{port}' },
   };
-}
-
-export function renderConfig(project: ProjectSection, delivery: 'auto' | 'github' | 'local', baseBranch = 'auto'): string {
-  const lines: string[] = [];
-  lines.push('# ds-factory configuration. This file is protected: agents may not modify it.');
-  lines.push('# Docs: see the package README (config reference).');
-  lines.push('project:');
-  lines.push(`  root: ${yamlStr(project.root)}`);
-  lines.push(`  setup: ${yamlList(project.setup)}`);
-  lines.push(`  checks: ${yamlList(project.checks)}`);
-  if (project.dev) {
-    lines.push('  dev:');
-    lines.push(`    command: ${yamlStr(project.dev.command)}   # must contain {port}`);
-    lines.push(`    url: ${yamlStr(project.dev.url)}           # must contain {port}; public routes only`);
-  } else {
-    lines.push('  # dev:');
-    lines.push('  #   command: "npm run dev -- --port {port}"');
-    lines.push('  #   url: "http://127.0.0.1:{port}"');
-  }
-  lines.push('');
-  lines.push('design:');
-  lines.push('  tool: "pen.dev"');
-  lines.push('  notes: "Use the design tool MCP configured in your harness. Export raster PNG/JPG/WebP previews and put the editable source link in notes.md."');
-  lines.push('');
-  lines.push(`base_branch: ${yamlStr(baseBranch)}   # jobs start from and deliver to this branch; "auto" = origin HEAD, else main/master`);
-  lines.push('');
-  lines.push('# Harnesses: the CLI command is run in headless mode by the adapter.');
-  lines.push('# opencode -> `opencode run --format json --auto --model <id> ...`');
-  lines.push('# claude-code -> `claude -p --output-format json --model <id>` (session resume uses --resume)');
-  lines.push('# mode: session (default) waits for you to produce the artifact in your active OpenCode session; mode: cli spawns the harness CLI.');
-  lines.push('# models map aliases (fast/smart/vision or any name you use in roles) to real model ids.');
-  lines.push('default_harness: opencode');
-  lines.push('harnesses:');
-  lines.push('  opencode:');
-  lines.push('    command: opencode');
-  lines.push('    mode: session');
-  lines.push('    models:');
-  lines.push('      fast: "provider/fast-model"   # REPLACE with a real OpenCode model id');
-  lines.push('      smart: "provider/smart-model" # REPLACE; designer and reviewer-design need vision');
-  lines.push('  claude-code:');
-  lines.push('    command: claude');
-  lines.push('    models:');
-  lines.push('      fast: haiku');
-  lines.push('      smart: opus');
-  lines.push('    # extra_args: []');
-  lines.push('');
-  lines.push('# Roles may override the harness: `planner: { model: smart, harness: claude-code }`.');
-  lines.push('roles:');
-  lines.push('  intake: { model: fast }');
-  lines.push('  planner: { model: smart }');
-  lines.push('  designer: { model: smart }');
-  lines.push('  spec-writer: { model: smart }');
-  lines.push('  builder: { model: smart }');
-  lines.push('  reviewer-code: { model: smart }');
-  lines.push('  reviewer-design: { model: smart }');
-  lines.push('  approver: { model: smart }');
-  lines.push('');
-  lines.push('# delivery: auto | github | local. local needs no GitHub account or git identity.');
-  lines.push('# github needs your git user.name/user.email, an origin remote and gh auth. auto = github when those are ready, else local.');
-  lines.push(`delivery: ${delivery}`);
-  lines.push('merge_method: squash # squash | merge | rebase (GitHub delivery only)');
-  lines.push('max_rounds: 3 # shared build+review round budget; gate fail or review CHANGES consumes a round');
-  lines.push('');
-  return lines.join('\n');
 }
 
 function updateGitignore(cwd: string): string[] {
@@ -221,21 +122,6 @@ function updateGitignore(cwd: string): string[] {
   return added;
 }
 
-function askYesNo(question: string): boolean {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
-  // Simple synchronous prompt via readline is awkward here; keep non-blocking default.
-  // Non-interactive environments get printed guidance instead.
-  fs.writeFileSync(process.stdout.fd, `${question} [y/N] `);
-  try {
-    const buf = Buffer.alloc(16);
-    const bytes = fs.readSync(0, buf, 0, 16, null);
-    const ans = buf.toString('utf8', 0, bytes).trim().toLowerCase();
-    return ans === 'y' || ans === 'yes';
-  } catch {
-    return false;
-  }
-}
-
 /** An existing config is never overwritten, so its delivery setting wins over the option. */
 function configuredDelivery(repoRoot: string): 'auto' | 'github' | 'local' | undefined {
   try {
@@ -250,8 +136,8 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
     throw new Error(`Unsupported --stack "${opts.stack}". Supported preset: vite-react-ts.`);
   }
   if (opts.delivery !== undefined && !['auto', 'github', 'local'].includes(opts.delivery)) throw new Error('delivery must be auto, github or local');
-  const requestedBase = opts.base === undefined ? undefined : opts.base.trim();
-  if (opts.base !== undefined && (!requestedBase || /\s/.test(requestedBase))) {
+  const requestedBase = (opts.base ?? opts.answers?.baseBranch)?.trim();
+  if (requestedBase !== undefined && (!requestedBase || /\s/.test(requestedBase))) {
     throw new Error('--base must be a branch name without whitespace');
   }
   const explicitBase = requestedBase && requestedBase !== 'auto' ? requestedBase : undefined;
@@ -262,7 +148,7 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
 
   // GitHub commits must carry the user's own name. Checked before anything is written.
   const existingRoot = isGitRepo(abs) ? repoRootOf(abs) : abs;
-  const delivery = configuredDelivery(existingRoot) ?? opts.delivery ?? 'local';
+  const delivery = configuredDelivery(existingRoot) ?? opts.delivery ?? opts.answers?.delivery ?? 'local';
   if (delivery === 'github' && gitIdentity(existingRoot) !== 'set') {
     const gitInit = isGitRepo(abs) ? '' : ' In a new folder, run "git init -b main" first.';
     throw new Error(`GitHub delivery needs ${NEEDS_AUTHOR}.${gitInit} Then rerun "ds-factory init", or use "--delivery local".`);
@@ -305,13 +191,17 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   // Project detection / preset.
   let project: ProjectSection;
   if (opts.new) {
-    project = newProjectPreset();
+    project = opts.answers?.project ?? newProjectPreset();
     notes.push('Using the vite-react-ts preset. The builder scaffolds the Vite + React + TypeScript app after design approvals.');
+  } else if (opts.answers) {
+    project = opts.answers.project;
   } else {
     const detected = detectProject(repoRoot);
     project = detected.project;
     notes.push(...detected.notes);
   }
+
+  const answers: SetupAnswers = { ...(opts.answers ?? defaultAnswers(project)), project, delivery, baseBranch: explicitBase ?? 'auto' };
 
   // Write files only when missing; never overwrite.
   const configFile = configPath(repoRoot);
@@ -323,7 +213,7 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
     }
   } else {
     ensureDir(path.dirname(configFile));
-    writeFileAtomic(configFile, renderConfig(project, delivery, explicitBase ?? 'auto'));
+    writeFileAtomic(configFile, renderConfig(answers));
     configCreated = true;
   }
 
@@ -358,25 +248,14 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   const rulesFile = path.join(repoRoot, RULES_REL);
   if (!fs.existsSync(rulesFile)) {
     ensureDir(path.dirname(rulesFile));
-    writeFileAtomic(rulesFile, RULES_TEMPLATE);
+    writeFileAtomic(rulesFile, renderRules(answers.rules, answers.project));
   }
   const agentsFile = path.join(repoRoot, 'AGENTS.md');
   if (!fs.existsSync(agentsFile)) writeFileAtomic(agentsFile, AGENTS_TEMPLATE);
   const claudeFile = path.join(repoRoot, 'CLAUDE.md');
   if (!fs.existsSync(claudeFile)) writeFileAtomic(claudeFile, CLAUDE_TEMPLATE);
 
-  const interactive = !opts.nonInteractive && Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  if (interactive) {
-    const hasLogo = askYesNo('Do you already have a logo/brand assets to add now?');
-    const hasRefs = askYesNo('Do you have design references (screenshots/Figma/Pen exports/links)?');
-    if (hasLogo || hasRefs) {
-      notes.push(`Add assets to ${REFERENCES_REL}/brand and references to ${REFERENCES_REL}/inspiration or ${REFERENCES_REL}/exports.`);
-    } else {
-      notes.push(`No references yet — add them later to ${REFERENCES_REL}/ (brand/, inspiration/, exports/).`);
-    }
-  } else {
-    notes.push(`References: put logo/brand assets in ${REFERENCES_REL}/brand/ and design references in ${REFERENCES_REL}/inspiration/ or ${REFERENCES_REL}/exports/.`);
-  }
+  notes.push(`References: put logo/brand assets in ${REFERENCES_REL}/brand/ and design references in ${REFERENCES_REL}/inspiration/ or ${REFERENCES_REL}/exports/.`);
 
   const gitignoreUpdated = updateGitignore(repoRoot);
 

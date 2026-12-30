@@ -1,4 +1,4 @@
-import type { ProjectSection } from '../core/types.js';
+import type { DesignSection, ProjectConfig, ProjectSection } from '../core/types.js';
 
 export type HarnessName = 'opencode' | 'claude-code';
 export type HarnessMode = 'cli' | 'session';
@@ -54,4 +54,21 @@ export interface Detection {
   project: ProjectSection;
   rules: RulesAnswers;
   notes: string[];
+}
+
+export interface HarnessAnswers {
+  name: HarnessName;
+  models: ModelChoice;
+}
+
+export interface SetupAnswers {
+  harnesses: HarnessAnswers[];
+  defaultHarness: HarnessName;
+  mode: HarnessMode;
+  design: DesignSection;
+  project: ProjectSection;
+  rules: RulesAnswers;
+  delivery: ProjectConfig['delivery'];
+  /** "auto" or a branch name. */
+  baseBranch: string;
 }

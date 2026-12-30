@@ -33,7 +33,7 @@ export function commandExists(command: string): boolean {
   return res.status === 0 && Boolean((res.stdout ?? '').trim());
 }
 
-const PLACEHOLDER_RE = /provider\/(fast|smart)-model|your-|replace|placeholder/i;
+const PLACEHOLDER_RE = /provider\/(fast|smart|vision)-model|your-|replace|placeholder/i;
 
 export function modelIdsConfigured(config: ProjectConfig): { ok: boolean; problems: string[] } {
   const problems: string[] = [];

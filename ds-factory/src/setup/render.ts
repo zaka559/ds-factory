@@ -1,0 +1,146 @@
+import { ROLES, type DesignSection, type ProjectSection, type Role } from '../core/types.js';
+import { HARNESS_COMMANDS } from './detect.js';
+import type { ModelChoice, RulesAnswers, SetupAnswers } from './types.js';
+
+export const PLACEHOLDER_MODELS: ModelChoice = {
+  fast: 'provider/fast-model',
+  smart: 'provider/smart-model',
+  vision: 'provider/vision-model',
+};
+
+/** `claude -p` denies every action that needs approval unless a permission mode is set. */
+export const CLAUDE_UNATTENDED_ARGS = ['--permission-mode', 'auto'];
+
+export const STANDARD_ROLE_ALIASES: Record<Role, keyof ModelChoice> = {
+  intake: 'fast',
+  planner: 'smart',
+  designer: 'vision',
+  'spec-writer': 'smart',
+  builder: 'smart',
+  'reviewer-code': 'smart',
+  'reviewer-design': 'vision',
+  approver: 'smart',
+};
+
+const PREVIEW_NOTE = 'Export raster PNG/JPG/WebP previews and put the editable source link in notes.md.';
+
+/** Accepts a product name or an MCP server name. */
+export function designFor(tool: string): DesignSection {
+  const intro = 'Use the design tool MCP configured in your harness.';
+  if (/penpot/i.test(tool)) return { tool: 'Penpot', notes: `${intro} Put the file link in notes.md. ${PREVIEW_NOTE}` };
+  if (/figma/i.test(tool)) return { tool: 'Figma', notes: `${intro} Put the file link in notes.md. ${PREVIEW_NOTE}` };
+  if (/pencil|pen\.dev/i.test(tool)) {
+    return {
+      tool: 'Pencil (pen.dev)',
+      notes: `${intro} Save the editable .pen file in the task folder and put its path in notes.md. ${PREVIEW_NOTE}`,
+    };
+  }
+  return { tool: tool.trim(), notes: `${intro} ${PREVIEW_NOTE}` };
+}
+
+export function defaultAnswers(project: ProjectSection): SetupAnswers {
+  return {
+    harnesses: [{ name: 'opencode', models: PLACEHOLDER_MODELS }],
+    defaultHarness: 'opencode',
+    mode: 'cli',
+    design: designFor('pencil'),
+    project,
+    rules: {},
+    delivery: 'local',
+    baseBranch: 'auto',
+  };
+}
+
+function yamlStr(value: string): string {
+  return JSON.stringify(value);
+}
+
+function yamlList(items: string[]): string {
+  return `[${items.map(yamlStr).join(', ')}]`;
+}
+
+export function renderConfig(answers: SetupAnswers): string {
+  const { project } = answers;
+  const lines: string[] = [];
+  lines.push('# ds-factory configuration. This file is protected: agents may not modify it.');
+  lines.push('# Change it with "ds-factory init --reconfigure", or edit it here. Docs: see the package README.');
+  lines.push('project:');
+  lines.push(`  root: ${yamlStr(project.root)}`);
+  lines.push(`  setup: ${yamlList(project.setup)}`);
+  lines.push(`  checks: ${yamlList(project.checks)}`);
+  if (project.dev) {
+    lines.push('  dev:');
+    lines.push(`    command: ${yamlStr(project.dev.command)}   # must contain {port}`);
+    lines.push(`    url: ${yamlStr(project.dev.url)}           # must contain {port}; public routes only`);
+  } else {
+    lines.push('  # dev:');
+    lines.push('  #   command: "npm run dev -- --port {port}"');
+    lines.push('  #   url: "http://127.0.0.1:{port}"');
+  }
+  lines.push('');
+  lines.push('design:');
+  lines.push(`  tool: ${yamlStr(answers.design.tool)}`);
+  lines.push(`  notes: ${yamlStr(answers.design.notes)}`);
+  lines.push('');
+  lines.push(`base_branch: ${yamlStr(answers.baseBranch)}   # jobs start from and deliver to this branch; "auto" = origin HEAD, else main/master`);
+  lines.push('');
+  lines.push('# mode: cli     = ds-factory runs the harness itself. Agents run unattended, as your user account.');
+  lines.push('#   opencode    -> `opencode run --format json --auto --model <id> ...`');
+  lines.push('#   claude-code -> `claude -p --output-format json --model <id> <extra_args>`');
+  lines.push('# mode: session = you produce each artifact in your own chat. The model of that chat does the work; the ids below are not used.');
+  lines.push('# models map aliases (fast/smart/vision or any name you use in roles) to real model ids.');
+  lines.push(`default_harness: ${answers.defaultHarness}`);
+  lines.push('harnesses:');
+  for (const harness of answers.harnesses) {
+    lines.push(`  ${harness.name}:`);
+    lines.push(`    command: ${HARNESS_COMMANDS[harness.name]}`);
+    lines.push(`    mode: ${answers.mode}`);
+    lines.push('    models:');
+    lines.push(`      fast: ${yamlStr(harness.models.fast)}`);
+    lines.push(`      smart: ${yamlStr(harness.models.smart)}`);
+    lines.push(`      vision: ${yamlStr(harness.models.vision)}   # must accept images`);
+    if (harness.name === 'claude-code' && answers.mode === 'cli') {
+      lines.push(`    extra_args: ${yamlList(CLAUDE_UNATTENDED_ARGS)}   # without a permission mode, claude -p cannot edit files`);
+    }
+  }
+  lines.push('');
+  lines.push('# Roles may override the harness: `planner: { model: smart, harness: claude-code }`.');
+  lines.push('roles:');
+  for (const role of ROLES) lines.push(`  ${role}: { model: ${STANDARD_ROLE_ALIASES[role]} }`);
+  lines.push('');
+  lines.push('# delivery: auto | github | local. local needs no GitHub account or git identity.');
+  lines.push('# github needs your git user.name/user.email, an origin remote and gh auth. auto = github when those are ready, else local.');
+  lines.push(`delivery: ${answers.delivery}`);
+  lines.push('merge_method: squash # squash | merge | rebase (GitHub delivery only)');
+  lines.push('max_rounds: 3 # shared build+review round budget; gate fail or review CHANGES consumes a round');
+  lines.push('');
+  return lines.join('\n');
+}
+
+/** Only answered lines are written: agents read this file, so it must not contain blanks to fill in. */
+export function renderRules(rules: RulesAnswers, project: ProjectSection): string {
+  const answered: Array<[string, string | undefined]> = [
+    ['Project type', rules.type],
+    ['Platforms', rules.platforms],
+    ['Frontend tech stack', rules.stack],
+    ['Styling/UI', rules.styling],
+    ['Lint/format/typecheck commands', project.checks.map((c) => `\`${c}\``).join(', ')],
+  ];
+  const conventions = answered.flatMap(([label, value]) => {
+    const text = value?.replace(/\s+/g, ' ').trim();
+    return text ? [`- ${label}: ${text}`] : [];
+  });
+  return `# Project Rules
+
+## Must follow
+- Responses/artifacts short and direct. No filler. Token discipline.
+- Work only in requested scope.
+- Do not write \`docs/references/**\` or \`.ds-factory/config.yaml\`.
+
+## Coding conventions
+${[...conventions, '- Follow the conventions already used in this repository.'].join('\n')}
+
+## Future rules
+- <!-- Add new rules here. Keep each rule short and testable. -->
+`;
+}
