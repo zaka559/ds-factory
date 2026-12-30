@@ -1,17 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONFIG_REL, RULES_REL, configPath } from '../core/config.js';
+import { CONFIG_REL, RULES_REL, configPath, loadConfig } from '../core/config.js';
+import { writeFileAtomic } from '../core/fs.js';
+import { acquireRunLock } from '../core/lock.js';
 import { gitIdentity, isGitRepo, repoRootOf } from '../core/git.js';
 import { githubProblems } from '../sources/github.js';
-import { describeDetection, recommendedAnswers, summarizeAnswers } from '../setup/answers.js';
+import { describeDetection, recommendedAnswers, recommendedModels, summarizeAnswers } from '../setup/answers.js';
 import { detectSetup } from '../setup/detect.js';
 import { isModelId } from '../setup/models.js';
+import { answersFromConfig, diffLines, updateConfigText } from '../setup/reconfigure.js';
+import { designFor } from '../setup/render.js';
 import type { Detection, SetupAnswers, SetupFlags } from '../setup/types.js';
 import { clackPrompter, runWizard, type Prompter } from '../setup/wizard.js';
 import { runDoctor } from './doctor.js';
-import { baseProblem, checkInitOptions, initProject, newProjectPreset, type InitOptions } from './init.js';
+import { baseProblem, checkGithubAuthor, checkInitOptions, initProject, newProjectPreset, type InitOptions } from './init.js';
 
-export const INIT_USAGE = `Usage: ds-factory init [--new] [--yes] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]
+export const INIT_USAGE = `Usage: ds-factory init [--new | --reconfigure] [--yes] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]
        [--harness opencode|claude-code] [--mode cli|session] [--design-tool <name>]
        [--model-fast <id>] [--model-smart <id>] [--model-vision <id>]`;
 
@@ -26,7 +30,7 @@ export const INIT_VALUE_FLAGS = new Set([
   '--model-smart',
   '--model-vision',
 ]);
-const INIT_SWITCHES = new Set(['--new', '--yes']);
+const INIT_SWITCHES = new Set(['--new', '--yes', '--reconfigure']);
 
 export interface SetupDeps {
   detect?: (cwd: string) => Promise<Detection>;
@@ -77,6 +81,11 @@ function interactivePrompter(flags: Flags, deps: SetupDeps): Prompter | undefine
   return process.stdin.isTTY && process.stdout.isTTY ? clackPrompter() : undefined;
 }
 
+function sayFound(lines: string[], out: Out): void {
+  out('Found:');
+  for (const line of lines) out(`  - ${line}`);
+}
+
 function sayWhoRuns(answers: SetupAnswers, out: Out): void {
   if (answers.mode !== 'cli') return;
   const models = [...new Set(answers.harnesses.flatMap((h) => Object.values(h.models)))];
@@ -87,6 +96,7 @@ function sayWhoRuns(answers: SetupAnswers, out: Out): void {
 export async function runInit(cwd: string, flags: Flags, out: Out, deps: SetupDeps = {}): Promise<number> {
   const setupFlags = readSetupFlags(flags);
   const root = isGitRepo(cwd) ? repoRootOf(cwd) : cwd;
+  if (flags['--reconfigure']) return reconfigure(root, flags, setupFlags, out, deps);
   const options: InitOptions = {
     new: flags['--new'] === true,
     ...(typeof flags['--stack'] === 'string' ? { stack: flags['--stack'] } : {}),
@@ -107,8 +117,7 @@ export async function runInit(cwd: string, flags: Flags, out: Out, deps: SetupDe
     detection.rules = { type: 'Web app', platforms: 'Responsive web', stack: 'TypeScript, React, Vite' };
     detection.notes = [];
   }
-  out('Found:');
-  for (const line of [...describeDetection(detection), ...detection.notes]) out(`  - ${line}`);
+  sayFound([...describeDetection(detection), ...detection.notes], out);
 
   const recommended = recommendedAnswers(detection, setupFlags);
   let answers = recommended.answers;
@@ -141,6 +150,88 @@ export async function runInit(cwd: string, flags: Flags, out: Out, deps: SetupDe
   reportDoctor(cwd, out);
   out('Next: npx ds-factory brief <file>');
   return 0;
+}
+
+/** Changes an existing config. Files other than the config are left alone. */
+async function reconfigure(root: string, flags: Flags, setupFlags: SetupFlags, out: Out, deps: SetupDeps): Promise<number> {
+  if (flags['--new'] || flags['--stack']) throw new Error('--reconfigure cannot be used with --new or --stack');
+  const current = answersFromConfig(loadConfig(root));
+  const problem = setupFlags.base === undefined ? undefined : baseProblem(root, setupFlags.base);
+  if (problem) throw new Error(problem);
+  if (setupFlags.delivery === 'github') checkGithubAuthor(root);
+  // Refuse early during a run, but do not hold the lock while questions are open.
+  acquireRunLock(root).release();
+
+  const file = configPath(root);
+  const before = fs.readFileSync(file, 'utf8');
+  const detection = await (deps.detect ?? detectSetup)(root);
+  sayFound(describeDetection(detection), out);
+
+  let answers = withFlags(current, setupFlags, detection);
+  const prompter = interactivePrompter(flags, deps);
+  if (prompter) {
+    const chosen = await runWizard(
+      {
+        detection,
+        flags: setupFlags,
+        initial: answers,
+        askRules: false,
+        gitAuthorSet: gitIdentity(root) === 'set',
+        githubProblems: () => githubProblems(root),
+        validateBase: (name) => baseProblem(root, name),
+        reviewText: (next) => diffLines(before, updateConfigText(before, next)).join('\n') || 'Nothing changes.',
+      },
+      prompter,
+    );
+    if (!chosen) {
+      out('Nothing was written.');
+      return 1;
+    }
+    answers = chosen;
+  }
+
+  const after = updateConfigText(before, answers);
+  if (after === before) {
+    out('Nothing to change.');
+    return 0;
+  }
+  const lock = acquireRunLock(root);
+  try {
+    if (fs.readFileSync(file, 'utf8') !== before) {
+      throw new Error(`${CONFIG_REL} changed while init was running. Nothing was written. Run it again.`);
+    }
+    writeFileAtomic(file, after);
+  } finally {
+    lock.release();
+  }
+  out(`Updated ${CONFIG_REL}:`);
+  for (const line of diffLines(before, after)) out(`  ${line}`);
+  out('Existing jobs keep the config they were created with. Review and commit the file yourself.');
+  if (current.mode !== answers.mode) sayWhoRuns(answers, out);
+  reportDoctor(root, out);
+  return 0;
+}
+
+function withFlags(current: SetupAnswers, flags: SetupFlags, detection: Detection): SetupAnswers {
+  const answers = structuredClone(current);
+  if (flags.harness && flags.harness !== answers.defaultHarness) {
+    answers.defaultHarness = flags.harness;
+    const found = detection.harnesses.find((h) => h.name === flags.harness);
+    if (found && !answers.harnesses.some((h) => h.name === flags.harness)) {
+      answers.harnesses.push({ name: flags.harness, models: { ...recommendedModels(found) } });
+    }
+  }
+  const models = answers.harnesses.find((h) => h.name === answers.defaultHarness)?.models;
+  if (models) {
+    models.fast = flags.modelFast ?? models.fast;
+    models.smart = flags.modelSmart ?? models.smart;
+    models.vision = flags.modelVision ?? models.vision;
+  }
+  answers.mode = flags.mode ?? answers.mode;
+  if (flags.designTool && designFor(flags.designTool).tool !== answers.design.tool) answers.design = designFor(flags.designTool);
+  answers.delivery = flags.delivery ?? answers.delivery;
+  answers.baseBranch = flags.base?.trim() ?? answers.baseBranch;
+  return answers;
 }
 
 function writeProject(cwd: string, options: InitOptions, out: Out): void {

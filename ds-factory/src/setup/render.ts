@@ -56,7 +56,7 @@ function yamlStr(value: string): string {
 }
 
 function yamlList(items: string[]): string {
-  return `[${items.map(yamlStr).join(', ')}]`;
+  return items.length === 0 ? '[]' : `[ ${items.map(yamlStr).join(', ')} ]`;
 }
 
 export function renderConfig(answers: SetupAnswers): string {
@@ -70,8 +70,8 @@ export function renderConfig(answers: SetupAnswers): string {
   lines.push(`  checks: ${yamlList(project.checks)}`);
   if (project.dev) {
     lines.push('  dev:');
-    lines.push(`    command: ${yamlStr(project.dev.command)}   # must contain {port}`);
-    lines.push(`    url: ${yamlStr(project.dev.url)}           # must contain {port}; public routes only`);
+    lines.push(`    command: ${yamlStr(project.dev.command)} # must contain {port}`);
+    lines.push(`    url: ${yamlStr(project.dev.url)} # must contain {port}; public routes only`);
   } else {
     lines.push('  # dev:');
     lines.push('  #   command: "npm run dev -- --port {port}"');
@@ -82,7 +82,7 @@ export function renderConfig(answers: SetupAnswers): string {
   lines.push(`  tool: ${yamlStr(answers.design.tool)}`);
   lines.push(`  notes: ${yamlStr(answers.design.notes)}`);
   lines.push('');
-  lines.push(`base_branch: ${yamlStr(answers.baseBranch)}   # jobs start from and deliver to this branch; "auto" = origin HEAD, else main/master`);
+  lines.push(`base_branch: ${yamlStr(answers.baseBranch)} # jobs start from and deliver to this branch; "auto" = origin HEAD, else main/master`);
   lines.push('');
   lines.push('# mode: cli     = ds-factory runs the harness itself. Agents run unattended, as your user account.');
   lines.push('#   opencode    -> `opencode run --format json --auto --model <id> ...`');
@@ -98,9 +98,9 @@ export function renderConfig(answers: SetupAnswers): string {
     lines.push('    models:');
     lines.push(`      fast: ${yamlStr(harness.models.fast)}`);
     lines.push(`      smart: ${yamlStr(harness.models.smart)}`);
-    lines.push(`      vision: ${yamlStr(harness.models.vision)}   # must accept images`);
+    lines.push(`      vision: ${yamlStr(harness.models.vision)} # must accept images`);
     if (harness.name === 'claude-code' && answers.mode === 'cli') {
-      lines.push(`    extra_args: ${yamlList(CLAUDE_UNATTENDED_ARGS)}   # without a permission mode, claude -p cannot edit files`);
+      lines.push(`    extra_args: ${yamlList(CLAUDE_UNATTENDED_ARGS)} # without a permission mode, claude -p cannot edit files`);
     }
   }
   lines.push('');

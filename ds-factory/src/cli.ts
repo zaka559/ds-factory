@@ -34,6 +34,7 @@ const HELP = `ds-factory — tiny local UI/UX design + front-end changes runtime
 
 Usage:
   ds-factory init [--new] [--yes]     (guided setup; all flags: ds-factory init --help)
+  ds-factory init --reconfigure       (change harness, models, design tool, ...)
   ds-factory doctor
   ds-factory brief <file> [--title <title>]
   ds-factory run [job|issue]

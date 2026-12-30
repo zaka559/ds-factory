@@ -7,6 +7,10 @@ import { initProject } from '../src/commands/init.js';
 import { loadConfig, validateConfig } from '../src/core/config.js';
 import { defaultAnswers, designFor, renderConfig, renderRules } from '../src/setup/render.js';
 import { describeDetection, recommendedAnswers, summarizeAnswers } from '../src/setup/answers.js';
+import { answersFromConfig, diffLines, updateConfigText } from '../src/setup/reconfigure.js';
+import { createBriefJob } from '../src/commands/brief.js';
+import { loadJob } from '../src/core/jobs.js';
+import { acquireRunLock } from '../src/core/lock.js';
 import { runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
 import type { Detection, HarnessDetection, ModelInfo, SetupAnswers, SetupFlags } from '../src/setup/types.js';
 import { detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
@@ -796,5 +800,218 @@ test('init: agents cannot run it', async () => {
     } finally {
       delete process.env.DS_FACTORY_AGENT;
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// init --reconfigure
+// ---------------------------------------------------------------------------
+
+const OLD_CONFIG = `# my own comment
+project:
+  root: "."
+  setup: ["npm ci"]
+  checks: []
+design:
+  tool: "pen.dev"
+  notes: "my notes"
+default_harness: opencode
+harnesses:
+  opencode:
+    command: opencode
+    extra_args: ["--agent", "build"]
+    models:
+      fast: "p/f" # cheap one
+      smart: "p/s"
+      cheap: "p/c"
+  claude-code:
+    command: claude
+    models: { fast: haiku, smart: opus }
+roles:
+  planner: { model: cheap }
+  designer: { model: smart }
+  builder: { model: smart, harness: claude-code }
+max_rounds: 5
+my_key: kept
+`;
+const oldAnswers = (): SetupAnswers => answersFromConfig(validateConfig(YAML.parse(OLD_CONFIG)));
+
+test('reconfigure: an old config is read, with the smart model as vision model', () => {
+  const answers = oldAnswers();
+  assert.equal(answers.mode, 'session');
+  assert.deepEqual(answers.harnesses[0], { name: 'opencode', models: { fast: 'p/f', smart: 'p/s', vision: 'p/s' } });
+  assert.deepEqual(answers.design, { tool: 'pen.dev', notes: 'my notes' });
+  assert.deepEqual(answers.harnesses.map((h) => h.name), ['opencode', 'claude-code']);
+});
+
+test('reconfigure: comments, unknown keys and custom values survive', () => {
+  const answers = oldAnswers();
+  answers.harnesses[0].models.smart = 'p/new';
+  const text = updateConfigText(OLD_CONFIG, answers);
+  for (const part of ['# my own comment', '# cheap one', 'my_key: kept', 'max_rounds: 5']) assert.ok(text.includes(part), part);
+  const config = validateConfig(YAML.parse(text));
+  assert.equal(config.harnesses.opencode.models.smart, 'p/new');
+  assert.equal(config.harnesses.opencode.models.cheap, 'p/c');
+  assert.deepEqual(config.harnesses.opencode.extra_args, ['--agent', 'build']);
+  assert.deepEqual(config.roles.planner, { model: 'cheap' });
+  assert.deepEqual(config.roles.designer, { model: 'vision' });
+  assert.deepEqual(config.roles.builder, { model: 'smart', harness: 'claude-code' });
+});
+
+test('reconfigure: removing a harness removes it from roles', () => {
+  const answers = oldAnswers();
+  answers.harnesses = answers.harnesses.slice(0, 1);
+  const config = validateConfig(YAML.parse(updateConfigText(OLD_CONFIG, answers)));
+  assert.deepEqual(Object.keys(config.harnesses), ['opencode']);
+  assert.deepEqual(config.roles.builder, { model: 'smart' });
+});
+
+test('reconfigure: switching harness replaces aliases that no longer exist and lets Claude edit files', () => {
+  const answers: SetupAnswers = { ...oldAnswers(), ...CLAUDE_ANSWERS, mode: 'cli' };
+  const config = validateConfig(YAML.parse(updateConfigText(OLD_CONFIG, answers)));
+  assert.equal(config.default_harness, 'claude-code');
+  assert.deepEqual(config.roles.planner, { model: 'smart' });
+  assert.equal(config.harnesses['claude-code'].mode, 'cli');
+  assert.deepEqual(config.harnesses['claude-code'].extra_args, ['--permission-mode', 'auto']);
+  assert.equal(config.harnesses['claude-code'].models.vision, 'opus');
+});
+
+test('reconfigure: project commands can be added and removed', () => {
+  const dev = { command: 'npm start -- {port}', url: 'http://127.0.0.1:{port}' };
+  const added = updateConfigText(OLD_CONFIG, { ...oldAnswers(), project: { root: '.', setup: [], checks: ['npm test'], dev } });
+  assert.deepEqual(validateConfig(YAML.parse(added)).project, { root: '.', setup: [], checks: ['npm test'], dev });
+  assert.equal(validateConfig(YAML.parse(updateConfigText(added, oldAnswers()))).project.dev, undefined);
+});
+
+test('reconfigure: the same answers change nothing', () => {
+  for (const answers of [answersWith(), answersWith({ ...CLAUDE_ANSWERS, mode: 'session' })]) {
+    const text = renderConfig(answers);
+    assert.equal(updateConfigText(text, answersFromConfig(validateConfig(YAML.parse(text)))), text);
+    assert.equal(updateConfigText(text.replaceAll('\n', '\r\n'), answers), text.replaceAll('\n', '\r\n'));
+  }
+});
+
+test('reconfigure: adding a harness leaves the other lines alone', () => {
+  const text = renderConfig(answersWith());
+  const answers = answersWith();
+  answers.harnesses.push(...CLAUDE_ANSWERS.harnesses);
+  const diff = diffLines(text, updateConfigText(text, answers));
+  assert.ok(diff.length >= 6 && diff.every((l) => l.startsWith('+ ')), diff.join('\n'));
+});
+
+test('reconfigure: a role keeps a model alias the user chose', () => {
+  const text = renderConfig(answersWith()).replace('builder: { model: smart }', 'builder: { model: fast }').replace('designer: { model: vision }', 'designer: { model: smart }');
+  const answers = answersFromConfig(validateConfig(YAML.parse(text)));
+  answers.harnesses[0].models.smart = 'p/new';
+  assert.deepEqual(diffLines(text, updateConfigText(text, answers)), ['-       smart: "p/s"', '+       smart: "p/new"']);
+});
+
+test('reconfigure: the diff lists changed lines only', () => {
+  assert.deepEqual(diffLines('a\nb\nc\n', 'a\nB\nc\nd\n'), ['- b', '+ B', '+ d']);
+  assert.deepEqual(diffLines('a\r\nb\r\n', 'a\r\nb\r\n'), []);
+});
+
+test('init --reconfigure: shows the diff first, and cancelling keeps the file', async () => {
+  await withDir(async (dir) => {
+    await cli(dir, ['init', '--yes']);
+    const before = fs.readFileSync(configFile(dir), 'utf8');
+    const script: Array<[RegExp, string]> = [[/provider/, 'alpha'], [/^3\/6 Models/, 'low']];
+    const cancelled = scripted([...script, [/^Review/, 'cancel']]);
+    const res = await cli(dir, ['init', '--reconfigure'], { prompter: cancelled.ui });
+    assert.equal(res.code, 1);
+    assert.match(cancelled.notes.at(-1) ?? '', /^\+ +smart: .*alpha\/cheap/m);
+    assert.match(cancelled.notes.at(-1) ?? '', /^- +smart: .*opencode\/free-text/m);
+    assert.equal(fs.readFileSync(configFile(dir), 'utf8'), before);
+    assert.ok(!cancelled.asked.some((a) => /Project type/.test(a.message)), 'docs/rules.md exists');
+
+    const written = await cli(dir, ['init', '--reconfigure'], { prompter: scripted(script).ui });
+    assert.equal(written.code, 0, written.err);
+    assert.equal(loadConfig(dir).harnesses.opencode.models.smart, 'alpha/cheap');
+    assert.match(written.out, /Existing jobs keep the config they were created with/);
+  });
+});
+
+test('init --reconfigure --yes: changes only what the flags name', async () => {
+  await withDir(async (dir) => {
+    fs.mkdirSync(path.join(dir, '.ds-factory'));
+    initGit(dir);
+    fs.writeFileSync(configFile(dir), OLD_CONFIG);
+    const detect = async () => machine({ ...OPENCODE, installed: false, models: [] }, CLAUDE);
+    const res = await cli(dir, ['init', '--reconfigure', '--yes', '--model-smart', 'p/x'], { detect });
+    assert.equal(res.code, 0, res.err);
+    const config = loadConfig(dir);
+    assert.deepEqual(config.harnesses.opencode.models, { fast: 'p/f', smart: 'p/x', cheap: 'p/c', vision: 'p/s' });
+    assert.deepEqual(config.design, { tool: 'pen.dev', notes: 'my notes' });
+    assert.equal(config.harnesses.opencode.mode, 'session');
+
+    const same = fs.readFileSync(configFile(dir), 'utf8');
+    const again = await cli(dir, ['init', '--reconfigure', '--yes', '--model-smart', 'p/x'], { detect });
+    assert.equal(again.code, 0);
+    assert.match(again.out, /Nothing to change/);
+    assert.equal(fs.readFileSync(configFile(dir), 'utf8'), same);
+
+    const switched = await cli(dir, ['init', '--reconfigure', '--yes', '--harness', 'claude-code', '--mode', 'cli'], { detect });
+    assert.equal(switched.code, 0, switched.err);
+    assert.equal(loadConfig(dir).default_harness, 'claude-code');
+    assert.equal(loadConfig(dir).harnesses['claude-code'].models.smart, 'opus');
+  });
+});
+
+test('init --reconfigure: refused without a config, during a run, or for an unknown harness', async () => {
+  await withDir(async (dir) => {
+    const missing = await cli(dir, ['init', '--reconfigure', '--yes']);
+    assert.equal(missing.code, 1);
+    assert.match(missing.err, /Run "ds-factory init" first/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+
+    await cli(dir, ['init', '--yes']);
+    assert.match((await cli(dir, ['init', '--reconfigure', '--new'])).err, /--new/);
+    const before = fs.readFileSync(configFile(dir), 'utf8');
+    const lock = acquireRunLock(dir);
+    try {
+      const { ui, asked } = scripted();
+      const busy = await cli(dir, ['init', '--reconfigure', '--model-smart', 'p/x'], { prompter: ui });
+      assert.equal(busy.code, 1);
+      assert.match(busy.err, /already active/);
+      assert.equal(asked.length, 0);
+    } finally {
+      lock.release();
+    }
+    assert.equal(fs.readFileSync(configFile(dir), 'utf8'), before);
+
+    const custom = before.replace('default_harness: opencode', 'default_harness: my-opencode').replace('  opencode:\n', '  my-opencode:\n');
+    fs.writeFileSync(configFile(dir), custom);
+    const unknown = await cli(dir, ['init', '--reconfigure', '--yes']);
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.err, /my-opencode.*edit \.ds-factory\/config\.yaml/i);
+  });
+});
+
+test('init --reconfigure: stops when the file changed while questions were open', async () => {
+  await withDir(async (dir) => {
+    await cli(dir, ['init', '--yes']);
+    const { ui } = scripted([[/^3\/6 Models/, 'pick'], [/smart model/, 'alpha/cheap']]);
+    const select = ui.select;
+    ui.select = async (o) => {
+      if (/^Review/.test(o.message)) fs.appendFileSync(configFile(dir), '# edited elsewhere\n');
+      return select(o);
+    };
+    const res = await cli(dir, ['init', '--reconfigure'], { prompter: ui });
+    assert.equal(res.code, 1);
+    assert.match(res.err, /changed while/);
+    assert.match(fs.readFileSync(configFile(dir), 'utf8'), /# edited elsewhere/);
+    assert.doesNotMatch(fs.readFileSync(configFile(dir), 'utf8'), /alpha\/cheap/);
+  });
+});
+
+test('init --reconfigure: existing jobs keep their config', async () => {
+  await withDir(async (dir) => {
+    await cli(dir, ['init', '--yes']);
+    fs.writeFileSync(path.join(dir, 'brief.md'), '# A page\n');
+    const job = createBriefJob(dir, 'brief.md');
+    const res = await cli(dir, ['init', '--reconfigure', '--yes', '--model-smart', 'p/x']);
+    assert.equal(res.code, 0, res.err);
+    assert.equal(loadJob(dir, job.id).config.harnesses.opencode.models.smart, 'opencode/free-text');
+    assert.equal(loadConfig(dir).harnesses.opencode.models.smart, 'p/x');
   });
 });

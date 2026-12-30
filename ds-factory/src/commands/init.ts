@@ -158,13 +158,16 @@ export function checkInitOptions(cwd: string, opts: InitOptions): void {
   const problem = base === undefined ? undefined : baseProblem(abs, base);
   if (problem) throw new Error(problem);
 
-  // GitHub commits must carry the user's own name.
   const existingRoot = isGitRepo(abs) ? repoRootOf(abs) : abs;
   const delivery = configuredDelivery(existingRoot) ?? opts.delivery ?? opts.answers?.delivery;
-  if (delivery === 'github' && gitIdentity(existingRoot) !== 'set') {
-    const gitInit = isGitRepo(abs) ? '' : ' In a new folder, run "git init -b main" first.';
-    throw new Error(`GitHub delivery needs ${NEEDS_AUTHOR}.${gitInit} Then rerun "ds-factory init", or use "--delivery local".`);
-  }
+  if (delivery === 'github') checkGithubAuthor(existingRoot);
+}
+
+/** GitHub commits must carry the user's own name. */
+export function checkGithubAuthor(root: string): void {
+  if (gitIdentity(root) === 'set') return;
+  const gitInit = isGitRepo(root) ? '' : ' In a new folder, run "git init -b main" first.';
+  throw new Error(`GitHub delivery needs ${NEEDS_AUTHOR}.${gitInit} Then rerun "ds-factory init", or use "--delivery local".`);
 }
 
 export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
