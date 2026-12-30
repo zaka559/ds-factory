@@ -201,14 +201,35 @@ test('detect: a live catalogue without a model does not erase local details', as
   assert.deepEqual(found.models.map((m) => m.known), [true, true]);
 });
 
-test('detect: OpenCode is asked again when it lists no MCP server the first time', async () => {
-  // Seen with OpenCode 2.2.6: the first call in a folder it does not know yet answers this.
-  const answers = ['No MCP servers configured\n', '✓ pencil  connected\n'];
+test('detect: OpenCode is asked until its MCP servers are listed and settled', async () => {
+  // Seen with OpenCode 2.2.6 in a folder it does not know yet, in this order.
+  const answers = ['No MCP servers configured\n', 'No MCP servers configured\n', '✓ pencil  connected\n○ penpot  pending\n', '✓ pencil  connected\n✓ penpot  connected\n'];
   const { deps } = fakeDeps({});
   const run = deps.run;
   deps.run = async (command, args, cwd) => (args[0] === 'mcp' ? answers.shift() : run(command, args, cwd));
-  assert.deepEqual((await detectHarness('opencode', 'opencode', '.', deps)).mcp, [{ name: 'pencil', connected: true }]);
+  assert.deepEqual((await detectHarness('opencode', 'opencode', '.', deps)).mcp, [
+    { name: 'pencil', connected: true },
+    { name: 'penpot', connected: true },
+  ]);
   assert.equal(answers.length, 0);
+});
+
+test('detect: asking OpenCode for MCP servers ends when nothing changes or an answer fails', async () => {
+  const ask = async (answer: (call: number) => string | undefined): Promise<{ mcp: unknown; calls: number }> => {
+    const { deps } = fakeDeps({});
+    const run = deps.run;
+    let calls = 0;
+    deps.run = async (command, args, cwd) => (args[0] === 'mcp' ? answer(++calls) : run(command, args, cwd));
+    return { mcp: (await detectHarness('opencode', 'opencode', '.', deps)).mcp, calls };
+  };
+  const [none, stuck, failed] = await Promise.all([
+    ask(() => 'No MCP servers configured\n'),
+    ask(() => '✓ pencil  connected\n○ penpot  pending\n'),
+    ask((call) => (call === 1 ? 'No MCP servers configured\n' : undefined)),
+  ]);
+  assert.deepEqual(none, { mcp: [], calls: 6 });
+  assert.deepEqual(stuck, { mcp: [{ name: 'pencil', connected: true }, { name: 'penpot', connected: false }], calls: 6 });
+  assert.deepEqual(failed, { mcp: undefined, calls: 2 });
 });
 
 test('prompts: the hint is part of the label, so every choice shows it', () => {

@@ -94,16 +94,22 @@ async function opencodeModels(command: string, cwd: string, deps: DetectDeps): P
   return joinCatalogue(ids, live).map((m, i) => (m.known ? m : models[i]));
 }
 
+/**
+ * In a folder that OpenCode does not know yet, it first lists no servers and then "pending" ones, even when all of
+ * them work. So ask until the list is settled. A computer without servers waits for all tries.
+ */
+const MCP_TRIES = 6;
+const MCP_WAIT_MS = 500;
+
 async function mcpServers(name: HarnessName, command: string, cwd: string, deps: DetectDeps): Promise<McpServer[] | undefined> {
-  const ask = async (): Promise<McpServer[] | undefined> => {
+  for (let tries = 1; ; tries++) {
     const text = await deps.run(command, ['mcp', 'list'], cwd);
-    return text === undefined ? undefined : name === 'opencode' ? parseOpencodeMcp(text) : parseClaudeMcp(text);
-  };
-  const first = await ask();
-  if (name !== 'opencode' || first?.length !== 0) return first;
-  // The first call in a folder that OpenCode does not know yet lists no servers, even when there are some.
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  return ask();
+    if (text === undefined) return undefined;
+    if (name !== 'opencode') return parseClaudeMcp(text);
+    const servers = parseOpencodeMcp(text);
+    if (tries === MCP_TRIES || (servers.length > 0 && !/\bpending\b/i.test(text))) return servers;
+    await new Promise((resolve) => setTimeout(resolve, MCP_WAIT_MS));
+  }
 }
 
 export async function detectHarness(name: HarnessName, command: string, cwd: string, deps: DetectDeps): Promise<HarnessDetection> {
