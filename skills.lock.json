@@ -5,19 +5,19 @@
       "repo": "anthropics/skills",
       "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
       "license": "Apache-2.0",
-      "treeHash": "e61e9e96c5cfeffd8d64919688eaebe2e7a4fb0aa121c949124d321a52c6dbc5"
+      "treeHash": "41fd2b98b45443285e053223fd12fa082ce534173e2e3075d96838e52f8b44f2"
     },
     "ui-ux-pro-max": {
       "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
       "commit": "c5bf3c9af7498dd38ffc0cf74b3c244208d42ea6",
       "license": "MIT (SKILL.md + references only; helper scripts/data omitted)",
-      "treeHash": "04c81c11260e5b69f9483087e20684222ab38979d1fb7df0dcd20bad481f5058"
+      "treeHash": "924ed39cf511f7fb0d1a58c8c56d3e30481b4b5188d005b1959c13d95d1e8e37"
     },
     "to-spec": {
       "repo": "mattpocock/skills",
       "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
       "license": "MIT",
-      "treeHash": "37b7da9677debb45b61b6194294e8dd16ae462d15dbc5770be7b5d28d524177b"
+      "treeHash": "25e6eea3fd0abd670abb9d10e17ffd94726be7e7cf7f94efb61b8db18375b6c0"
     },
     "frontend-ui-engineering": {
       "repo": "addyosmani/agent-skills",
@@ -35,19 +35,19 @@
       "repo": "addyosmani/web-quality-skills",
       "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
       "license": "MIT",
-      "treeHash": "b0945fe1d0cf59980596a201ad083f3e93ebffcfdb0393be095a885795665356"
+      "treeHash": "14d71de2489288a2f7a0631964cea486cf232a1c147e741205769643ce036f9d"
     },
     "web-design-guidelines": {
       "repo": "vercel-labs/agent-skills",
       "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "license": "MIT",
-      "treeHash": "1b91cbbbfa59086a38fa617414daa263b71d589512d4e413d5296dee9b1eeacb"
+      "treeHash": "dfb70f17ef4e42816cf706bd4243f4398262a2f3b074793f63828e6de63b0588"
     },
     "vercel-react-best-practices": {
       "repo": "vercel-labs/agent-skills",
       "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "license": "MIT",
-      "treeHash": "86c4a73de54968611193ddd6c15e0862d36f17c92ee7f91850897b4b7e2a8bc1"
+      "treeHash": "10b7093d5dfdf5031de06f61e471988fabc222f363da5a75edf8b7e357981189"
     }
   }
 }
