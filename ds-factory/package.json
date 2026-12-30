@@ -10,7 +10,6 @@
     "dist",
     "skills",
     "skills.lock.json",
-    "THIRD_PARTY_NOTICES.md",
     "README.md"
   ],
   "engines": {

@@ -47,13 +47,13 @@
       "repo": "vercel-labs/agent-skills",
       "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "license": "MIT",
-      "treeHash": "dfb70f17ef4e42816cf706bd4243f4398262a2f3b074793f63828e6de63b0588"
+      "treeHash": "902db3e2362e84b818d9dc06166bb42f3c2a86a5a1836fe6a09a861c55efee4b"
     },
     "vercel-react-best-practices": {
       "repo": "vercel-labs/agent-skills",
       "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "license": "MIT",
-      "treeHash": "10b7093d5dfdf5031de06f61e471988fabc222f363da5a75edf8b7e357981189"
+      "treeHash": "20dd106c12255b8ab5293bb64f1cf45b80b09751925aa31957d369a15ea6e73c"
     }
   }
 }

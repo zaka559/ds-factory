@@ -144,5 +144,5 @@ npm run build
 npm test
 ```
 
-See `THIRD_PARTY_NOTICES.md` and `skills.lock.json` for vendored skill attributions.
+Bundled skills keep their authors' `LICENSE` files in `skills/<name>/`; sources and pinned commits are in `skills.lock.json`.
 
