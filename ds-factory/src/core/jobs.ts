@@ -46,7 +46,8 @@ export function saveJob(repoRoot: string, job: Job): void {
 
 export function loadJob(repoRoot: string, jobId: string): Job {
   const file = path.join(jobDir(repoRoot, jobId), 'job.json');
-  if (!fs.existsSync(file)) throw new Error(`Unknown job "${jobId}"`);
+  // Ids come from the dashboard URL too: a single folder name only.
+  if (!/^[\w-][\w.-]*$/.test(jobId) || !fs.existsSync(file)) throw new Error(`Unknown job "${jobId}"`);
   return readJson<Job>(file);
 }
 
@@ -71,8 +72,13 @@ export function resolveJob(repoRoot: string, query: string): Job {
   const jobs = listJobs(repoRoot);
   const q = query.trim();
   if (!q) throw new Error('Job id is required');
-  if (/^\d+$/.test(q)) {
+  // Job ids are zero-padded, so "0001" is always a job id and only "1" can mean issue #1.
+  if (/^[1-9]\d*$/.test(q)) {
     const byIssue = jobs.find((j) => j.issue === Number(q));
+    const byId = jobs.find((j) => j.id.startsWith(`${q}-`));
+    if (byIssue && byId && byIssue.id !== byId.id) {
+      throw new Error(`Ambiguous job "${q}": issue #${q} is ${byIssue.id}, job id is ${byId.id}. Use the full id or "#${q}".`);
+    }
     if (byIssue) return byIssue;
   }
   const exact = jobs.find((j) => j.id === q);

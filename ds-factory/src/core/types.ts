@@ -165,6 +165,12 @@ export interface Job {
   prUrl?: string;
   prNumber?: number;
   builderSessionId?: string;
+  /** Job-branch commit that last passed the gate. Only this commit may be reviewed or delivered. */
+  gatedSha?: string;
+  /** Commit the runtime created by merging a moved base into the job branch; needs a re-gate before delivery. */
+  syncedSha?: string;
+  /** Review files written by a reviewer run, keyed by path, with the file hash and the commit reviewed. */
+  reviews?: Record<string, { hash: string; head: string }>;
   questionAt?: string;
   questionMarker?: string;
   metrics: UsageRecord[];

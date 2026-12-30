@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir } from './fs.js';
+import { WORKTREES_REL } from './config.js';
 import type { ProjectConfig } from './types.js';
 
 interface GitResult {
@@ -11,7 +12,8 @@ interface GitResult {
 }
 
 export function git(cwd: string, args: string[], opts: { allowFail?: boolean } = {}): GitResult {
-  const res = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  // The default 1 MB buffer would kill git on large diffs and look like an empty result.
+  const res = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
   const stdout = (res.stdout ?? '').toString();
   const stderr = (res.stderr ?? '').toString();
   const status = res.status ?? 1;
@@ -79,10 +81,20 @@ export function currentBranch(cwd: string): string {
   return gitOut(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
 }
 
-export function gitUserConfigured(repoRoot: string): boolean {
+/** Commit author for local-only projects on a machine without a git identity. */
+const PLACEHOLDER_AUTHOR = { name: 'ds-factory', email: 'ds-factory@localhost' };
+
+export function gitIdentity(repoRoot: string): 'set' | 'placeholder' | 'missing' {
   const name = gitOut(repoRoot, ['config', 'user.name'], { allowFail: true });
   const email = gitOut(repoRoot, ['config', 'user.email'], { allowFail: true });
-  return Boolean(name && email);
+  if (!name || !email) return 'missing';
+  return email === PLACEHOLDER_AUTHOR.email ? 'placeholder' : 'set';
+}
+
+/** Written to this repository's own config, so job worktrees and agent commits use it too. */
+export function setPlaceholderAuthor(repoRoot: string): void {
+  git(repoRoot, ['config', '--local', 'user.name', PLACEHOLDER_AUTHOR.name]);
+  git(repoRoot, ['config', '--local', 'user.email', PLACEHOLDER_AUTHOR.email]);
 }
 
 export function commitAll(cwd: string, message: string): void {
@@ -108,8 +120,29 @@ export function createWorktree(req: WorktreeRequest): string {
   return abs;
 }
 
+/**
+ * Make sure the job worktree exists and is a real worktree. A plain folder is refused:
+ * git would walk up and run the job's commands in the main checkout.
+ */
+export function ensureWorktree(req: WorktreeRequest): void {
+  const abs = path.join(req.repoRoot, req.worktreeRel);
+  if (fs.existsSync(abs)) {
+    const top = gitOut(abs, ['rev-parse', '--show-toplevel'], { allowFail: true });
+    if (top && fs.realpathSync.native(top) === fs.realpathSync.native(abs)) return;
+    throw new Error(`${req.worktreeRel} exists but is not a git worktree. Move it away, then retry.`);
+  }
+  git(req.repoRoot, ['worktree', 'prune'], { allowFail: true });
+  if (branchExists(req.repoRoot, req.branch)) git(req.repoRoot, ['worktree', 'add', abs, req.branch]);
+  else createWorktree(req);
+}
+
 export function removeWorktree(repoRoot: string, worktreeRel: string, branch: string): void {
-  const abs = path.join(repoRoot, worktreeRel);
+  const abs = path.resolve(repoRoot, worktreeRel);
+  // This deletes recursively, so a damaged job.json must never point it at anything else.
+  const roots = [WORKTREES_REL, '.worktrees'].map((rel) => path.resolve(repoRoot, rel) + path.sep);
+  if (!roots.some((root) => abs.startsWith(root))) {
+    throw new Error(`Refusing to remove "${worktreeRel}": it is outside ${WORKTREES_REL}`);
+  }
   if (fs.existsSync(abs)) {
     git(repoRoot, ['worktree', 'remove', '--force', abs], { allowFail: true });
   }
@@ -120,12 +153,21 @@ export function removeWorktree(repoRoot: string, worktreeRel: string, branch: st
 
 export function worktreeSnapshot(cwd: string): string {
   const head = gitOut(cwd, ['rev-parse', 'HEAD'], { allowFail: true });
-  const status = gitOut(cwd, ['status', '--porcelain'], { allowFail: true });
+  const status = gitOut(cwd, ['status', '--porcelain']);
   return `${head}\n${status}`;
 }
 
+export function headSha(cwd: string): string {
+  return gitOut(cwd, ['rev-parse', 'HEAD']);
+}
+
+/** Throws when git fails: "could not check" must never read as "clean". */
 export function worktreeClean(cwd: string): boolean {
-  return gitOut(cwd, ['status', '--porcelain'], { allowFail: true }) === '';
+  return gitOut(cwd, ['status', '--porcelain']) === '';
+}
+
+export function isAncestor(cwd: string, sha: string, ref: string): boolean {
+  return git(cwd, ['merge-base', '--is-ancestor', sha, ref], { allowFail: true }).status === 0;
 }
 
 export function hasNewCommits(cwd: string, baseSha: string): boolean {
@@ -139,23 +181,27 @@ export function hasNewCommits(cwd: string, baseSha: string): boolean {
   return count > 0;
 }
 
-export function mergeBaseRemote(repoRoot: string, worktreeCwd: string, baseBranch: string): boolean {
-  // Returns true when base moved and was merged; false when already up to date. Throws on conflict.
-  const fetched = git(repoRoot, ['fetch', 'origin', baseBranch], { allowFail: true });
-  if (fetched.status !== 0) throw new Error(`git fetch origin ${baseBranch} failed: ${fetched.stderr.trim()}`);
-  const remoteRef = `origin/${baseBranch}`;
-  const behind = Number(gitOut(worktreeCwd, ['rev-list', '--count', `HEAD..${remoteRef}`], { allowFail: true }) || '0');
-  if (behind === 0) return false;
-  const res = git(worktreeCwd, ['merge', '--no-edit', remoteRef], { allowFail: true });
+/** Bring the job branch up to date with `ref`. Returns the base commit it now contains. Throws on conflict. */
+export function mergeBaseInto(worktreeCwd: string, ref: string): string {
+  const baseSha = gitOut(worktreeCwd, ['rev-parse', '--verify', `${ref}^{commit}`]);
+  if (isAncestor(worktreeCwd, baseSha, 'HEAD')) return baseSha;
+  const res = git(worktreeCwd, ['merge', '--no-edit', '-m', `Merge ${ref} into job branch`, baseSha], { allowFail: true });
   if (res.status !== 0) {
     git(worktreeCwd, ['merge', '--abort'], { allowFail: true });
-    throw new Error(`Merging ${remoteRef} failed: ${(res.stderr || res.stdout).trim()}`);
+    throw new Error(`Merging ${ref} failed: ${(res.stderr || res.stdout).trim()}`);
   }
-  return true;
+  return baseSha;
 }
 
-export function localMerge(repoRoot: string, branch: string, message: string): void {
-  const res = git(repoRoot, ['merge', '--no-ff', branch, '-m', message], { allowFail: true });
+export function mergeBaseRemote(repoRoot: string, worktreeCwd: string, baseBranch: string): string {
+  const refspec = `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`;
+  const fetched = git(repoRoot, ['fetch', 'origin', refspec], { allowFail: true });
+  if (fetched.status !== 0) throw new Error(`git fetch origin ${baseBranch} failed: ${fetched.stderr.trim()}`);
+  return mergeBaseInto(worktreeCwd, `refs/remotes/origin/${baseBranch}`);
+}
+
+export function localMerge(repoRoot: string, commit: string, message: string): void {
+  const res = git(repoRoot, ['merge', '--no-ff', commit, '-m', message], { allowFail: true });
   if (res.status !== 0) {
     git(repoRoot, ['merge', '--abort'], { allowFail: true });
     throw new Error(`Local merge failed: ${(res.stderr || res.stdout).trim()}`);

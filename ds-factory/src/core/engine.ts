@@ -6,7 +6,8 @@ import { RUNNABLE_STAGES, WAITING_STAGES, TERMINAL_STAGES } from './types.js';
 import { loadConfig } from './config.js';
 import { jobDir, listJobs, loadJob, resolveJob, saveJob } from './jobs.js';
 import { writeFileAtomic } from './fs.js';
-import { createWorktree, isGitRepo, repoRootOf } from './git.js';
+import { createWorktree, ensureWorktree, headSha, isGitRepo, repoRootOf } from './git.js';
+import { sha256File } from './hash.js';
 import { hasSummary, parseDecision, parseIntake, parsePlan, parseVerdict, validateDesignNotes, validateTaskOutput } from './contracts.js';
 import { verifyDesignApprovals } from './approvals.js';
 import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
@@ -15,6 +16,7 @@ import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
 import { acquireRunLock, withJobLockAsync } from './lock.js';
 import { writeHandoff } from '../commands/handoff.js';
 import {
+  githubProblems,
   githubReady,
   discoverGithubJobs,
   pollNeedsInfo,
@@ -407,6 +409,8 @@ async function handleGate(repoRoot: string, job: Job, deps: EngineDeps, log: (li
     return escalate(repoRoot, job, 'approval-invalid', { error: report.reasons.join('; ') });
   }
   if (report.ok) {
+    job.gatedSha = report.evidence.headSha;
+    delete job.syncedSha;
     transition(repoRoot, job, 'review');
     return;
   }
@@ -426,14 +430,25 @@ interface ReviewerDef {
   rel: string;
 }
 
+/** Reviews and approval are about the gated commit. If the branch moved since, gate it again first. */
+function backToGateIfMoved(repoRoot: string, job: Job, log: (line: string) => void): boolean {
+  const head = headSha(worktreeAbs(repoRoot, job));
+  if (head === job.gatedSha) return false;
+  log(`[${job.id}] job branch is at ${head.slice(0, 12)}, which has not passed the gate; gating again`);
+  transition(repoRoot, job, 'gate');
+  return true;
+}
+
 async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  if (backToGateIfMoved(repoRoot, job, log)) return;
   const dir = jobDir(repoRoot, job.id);
   const round = job.round;
   const tasks = planTasksOf(dir);
-  const reviewers: ReviewerDef[] = [{ key: 'code', role: 'reviewer-code', rel: `round-${round}/review-code.md` }];
-  if ((job.surfaces ?? []).includes('ui')) {
-    reviewers.push({ key: 'design', role: 'reviewer-design', rel: `round-${round}/review-design.md` });
-  }
+  // Every job has a human-approved design, so the design review never depends on what intake reported.
+  const reviewers: ReviewerDef[] = [
+    { key: 'code', role: 'reviewer-code', rel: `round-${round}/review-code.md` },
+    { key: 'design', role: 'reviewer-design', rel: `round-${round}/review-design.md` },
+  ];
 
   const readVerdict = (rel: string): 'PASS' | 'CHANGES' | undefined => {
     const file = path.join(dir, rel);
@@ -447,7 +462,13 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
     }
   };
 
-  let pending = reviewers.filter((r) => readVerdict(r.rel) === undefined);
+  // Keep a finished review only if a reviewer run wrote exactly this file for exactly this commit.
+  const recorded = (rel: string): boolean => {
+    const entry = job.reviews?.[rel];
+    const file = path.join(dir, rel);
+    return entry !== undefined && entry.head === job.gatedSha && fs.existsSync(file) && sha256File(file) === entry.hash;
+  };
+  let pending = reviewers.filter((r) => !recorded(r.rel) || readVerdict(r.rel) === undefined);
   const failures: Record<string, string> = {};
 
   for (let attempt = 0; attempt < 2 && pending.length > 0; attempt++) {
@@ -470,11 +491,12 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       const verdict = readVerdict(def.rel);
       if (outcome?.ok && verdict) {
         delete failures[def.key];
+        job.reviews = { ...job.reviews, [def.rel]: { hash: sha256File(path.join(dir, def.rel)), head: job.gatedSha! } };
         continue;
       }
       failures[def.key] = !outcome?.ok
         ? outcome?.error ?? `${def.role} failed`
-        : `${def.rel} is invalid (needs "## Summary" and a "VERDICT: PASS|CHANGES" line)`;
+        : `${def.rel} is invalid (needs "## Summary" and one "VERDICT: PASS|CHANGES" line)`;
       stillPending.push(def);
     }
     pending = stillPending;
@@ -505,11 +527,12 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
 }
 
 async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  if (backToGateIfMoved(repoRoot, job, log)) return;
   const dir = jobDir(repoRoot, job.id);
   const res = await runSingleWithValidation<{ decision: 'APPROVE' | 'ESCALATE'; question?: string }>(
     repoRoot,
     job,
-    { role: 'approver', allowed: ['decision.md'], outputHint: path.join(dir, 'decision.md') },
+    { role: 'approver', allowed: ['decision.md'], tasks: planTasksOf(dir), outputHint: path.join(dir, 'decision.md') },
     deps,
     () => {
       const md = fs.readFileSync(path.join(dir, 'decision.md'), 'utf8');
@@ -555,6 +578,14 @@ async function handleDelivering(repoRoot: string, job: Job, deps: EngineDeps, _l
 }
 
 async function runStage(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  // Intake creates the worktree; delivery removes it. Every stage in between needs a real one.
+  if (job.stage !== 'intake' && job.stage !== 'delivering') {
+    try {
+      ensureWorktree({ repoRoot, worktreeRel: job.worktree, branch: job.branch, baseSha: job.baseSha });
+    } catch (err) {
+      return escalate(repoRoot, job, 'worktree-create-failed', { error: (err as Error).message, resumeStage: job.stage });
+    }
+  }
   switch (job.stage) {
     case 'intake':
       return handleIntake(repoRoot, job, deps, log);
@@ -656,7 +687,7 @@ export async function runFactory(cwd: string, opts: RunFactoryOptions = {}): Pro
         for (const err of discovery.errors) messages.push(`GitHub discovery: ${err}`);
         for (const job of discovery.created) messages.push(`Discovered issue #${job.issue} as job ${job.id}`);
       } else if (config.delivery === 'github') {
-        messages.push('GitHub discovery skipped: delivery is github but gh auth or origin remote is not ready.');
+        messages.push(`GitHub discovery skipped: delivery is github but it still needs ${githubProblems(repoRoot).join('; ')}.`);
       }
     }
 

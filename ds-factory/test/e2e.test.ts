@@ -1190,17 +1190,11 @@ test('e2e GitHub delivery: discovered issue -> draft PR before gate -> labels/co
       assert.equal(fs.existsSync(path.join(repo, cur.worktree)), false);
       assert.notEqual(gitRun(repo, ['rev-parse', '--verify', `refs/heads/${cur.branch}`]).status, 0);
       assert.equal(gitOut(repo, ['status', '--porcelain']), '');
-      assert.deepEqual(rolesOf(env), [
-        'intake',
-        'planner',
-        'designer',
-        'designer',
-        'spec-writer',
-        'builder',
-        'reviewer-code',
-        'reviewer-design',
-        'approver',
-      ]);
+      // The two reviewers run in parallel, so their order is not fixed.
+      const order = rolesOf(env);
+      assert.deepEqual(order.slice(0, 6), ['intake', 'planner', 'designer', 'designer', 'spec-writer', 'builder']);
+      assert.deepEqual(order.slice(6, 8).sort(), ['reviewer-code', 'reviewer-design']);
+      assert.deepEqual(order.slice(8), ['approver']);
     });
   } finally {
     env.cleanup();

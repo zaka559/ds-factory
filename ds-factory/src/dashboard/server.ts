@@ -146,19 +146,21 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
     return a.length === b.length && timingSafeEqual(a, b);
   };
 
+  const allowedHosts = (): string[] => [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
+  /** Refuses DNS rebinding: a foreign page whose hostname resolves to 127.0.0.1 still sends its own Host. */
+  const checkHost = (req: http.IncomingMessage): boolean => allowedHosts().includes((req.headers.host ?? '').toLowerCase());
   const checkSameOrigin = (req: http.IncomingMessage): boolean => {
-    const hostHeader = (req.headers.host ?? '').toLowerCase();
-    const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
-    if (!allowedHosts.includes(hostHeader)) return false;
-    const origin = req.headers.origin;
-    if (!origin) return true;
-    const o = origin.toLowerCase();
-    return allowedHosts.some((h) => o === `http://${h}`);
+    const origin = req.headers.origin?.toLowerCase();
+    return !origin || allowedHosts().some((h) => origin === `http://${h}`);
   };
 
   const server = http.createServer((req, res) => {
     void (async () => {
       try {
+        if (!checkHost(req)) {
+          sendJson(res, 403, { error: 'Unknown host refused' });
+          return;
+        }
         const method = req.method ?? 'GET';
         const parsedUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? `127.0.0.1:${boundPort}`}`);
         const pathname = parsedUrl.pathname;

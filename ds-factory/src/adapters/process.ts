@@ -17,6 +17,14 @@ interface ProcessResult {
   durationMs: number;
 }
 
+/**
+ * Environment for agent CLIs and for project commands (which run agent-written code).
+ * The CLI refuses human decisions when DS_FACTORY_AGENT is set.
+ */
+export function agentEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return { ...process.env, ...extra, DS_FACTORY_AGENT: '1' };
+}
+
 export function quoteWinArg(arg: string): string {
   if (arg === '') return '""';
   if (!/[\s"&|<>^()%!]/.test(arg)) return arg;
@@ -88,7 +96,7 @@ export function spawnCommand(command: string, args: string[], opts: ProcessOptio
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const useShell = Boolean(opts.shell);
-    const env = { ...process.env, ...(opts.env ?? {}) };
+    const env = agentEnv(opts.env);
     let child: ChildProcess;
     try {
       if (process.platform === 'win32' && useShell) {
@@ -160,7 +168,7 @@ export function runShellLine(
 ): Promise<ProcessResult> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const env = { ...process.env, ...(opts.env ?? {}) };
+    const env = agentEnv(opts.env);
     let child: ChildProcess;
     try {
       child =

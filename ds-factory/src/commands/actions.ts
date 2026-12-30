@@ -51,6 +51,18 @@ function nextNumbered(dir: string, prefix: string): { name: string; number: numb
   return { name: `${prefix}-${number}.md`, number };
 }
 
+/** Move finished rounds out of the way and forget what they proved, so round 1 starts from nothing. */
+function archiveRounds(dir: string, job: Job, archiveDir: string): void {
+  for (const entry of fs.readdirSync(dir).filter((name) => /^round-\d+$/.test(name))) {
+    ensureDir(archiveDir);
+    fs.renameSync(path.join(dir, entry), path.join(archiveDir, entry));
+  }
+  job.round = 1;
+  delete job.reviews;
+  delete job.gatedSha;
+  delete job.syncedSha;
+}
+
 function finish(repoRoot: string, job: Job, prev: Stage, next: Stage): void {
   job.stage = next;
   delete job.error;
@@ -224,22 +236,15 @@ export async function feedbackJob(cwd: string, query: string, message: string): 
   return withJobLockAsync(dir, async () => {
     const job = loadJob(repoRoot, target.id);
     requireStage(job, ['needs-human'], 'send feedback');
+    if (!job.designHash) {
+      throw new Error(
+        `Cannot send feedback: the design of ${job.id} is not signed off, so there is nothing to rebuild. Use "ds-factory ${job.resumeStage ? 'retry' : 'redesign'}" instead.`,
+      );
+    }
     const { name } = nextNumbered(dir, 'feedback');
     writeFileAtomic(path.join(dir, name), `## Summary\n- Human feedback on needs-human job (fresh round budget)\n\n${message.trim()}\n`);
     job.feedbackCount += 1;
-    // Archive old round artifacts so the fresh round 1 never reads stale gate
-    // reports or review verdicts from the previous round budget.
-    if (fs.existsSync(dir)) {
-      const oldRounds = fs.readdirSync(dir).filter((entry) => /^round-\d+$/.test(entry));
-      if (oldRounds.length > 0) {
-        const archiveDir = path.join(dir, 'archive', `feedback-${job.feedbackCount}`);
-        ensureDir(archiveDir);
-        for (const entry of oldRounds) {
-          fs.renameSync(path.join(dir, entry), path.join(archiveDir, entry));
-        }
-      }
-    }
-    job.round = 1;
+    archiveRounds(dir, job, path.join(dir, 'archive', `feedback-${job.feedbackCount}`));
     const prev = job.stage;
     finish(repoRoot, job, prev, 'build');
     ghComment(repoRoot, job, `ds-factory received human feedback; rebuilding from round 1.`);
@@ -283,7 +288,7 @@ export async function redesignJob(cwd: string, query: string, message: string): 
     const n = job.redesignCount + 1;
     const archiveDir = path.join(dir, 'archive', String(n));
     ensureDir(archiveDir);
-    for (const entry of ['design', 'spec.md', 'plan.md', 'plan-approval.json', 'design-approval.json', 'decision.md']) {
+    for (const entry of ['design', 'spec.md', 'plan.md', 'plan-approval.json', 'design-approval.json', 'build.md', 'decision.md']) {
       const src = path.join(dir, entry);
       if (fs.existsSync(src)) fs.renameSync(src, path.join(archiveDir, entry));
     }
@@ -296,7 +301,8 @@ export async function redesignJob(cwd: string, query: string, message: string): 
     delete job.designHash;
     job.taskApprovals = {};
     job.taskIndex = 0;
-    job.round = 1;
+    archiveRounds(dir, job, archiveDir);
+    delete job.builderSessionId; // its context is the old design
     const prev = job.stage;
     finish(repoRoot, job, prev, 'plan');
     ghComment(repoRoot, job, `ds-factory human requested a redesign. Approvals were cleared and the job returns to planning.`);

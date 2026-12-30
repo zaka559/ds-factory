@@ -49,8 +49,12 @@ export function validateConfig(raw: unknown): ProjectConfig {
   const root = requireObject(raw, 'config');
 
   const projectRaw = requireObject(root.project, 'project');
+  const projectRoot = typeof projectRaw.root === 'string' && projectRaw.root.trim() ? projectRaw.root.trim() : '.';
+  if (/^([\\/]|[a-zA-Z]:)/.test(projectRoot) || projectRoot.split(/[\\/]/).includes('..')) {
+    throw new Error('project.root must be a relative path inside the repository');
+  }
   const project: ProjectSection = {
-    root: typeof projectRaw.root === 'string' && projectRaw.root.trim() ? projectRaw.root : '.',
+    root: projectRoot,
     setup: stringArray(projectRaw.setup, 'project.setup'),
     checks: stringArray(projectRaw.checks, 'project.checks'),
   };
@@ -141,7 +145,7 @@ export function validateConfig(raw: unknown): ProjectConfig {
     roles[name as Role] = { model, ...(harness ? { harness } : {}) };
   }
 
-  const delivery = (root.delivery ?? 'auto') as string;
+  const delivery = (root.delivery ?? 'local') as string;
   if (!['auto', 'github', 'local'].includes(delivery)) {
     throw new Error('delivery must be auto, github or local');
   }

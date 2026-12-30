@@ -20,6 +20,7 @@ import {
   hasHead,
   isGitRepo,
   resolveBaseBranch,
+  mergeBaseRemote,
   worktreeClean,
 } from '../src/core/git.js';
 import { computeDesignHash, hashTaskDir, sha256File } from '../src/core/hash.js';
@@ -297,17 +298,18 @@ test('init existing: detects npm/pnpm/yarn commands, leaves changes uncommitted,
       assert.deepEqual(cfg.project.setup, ['npm ci']);
       assert.deepEqual(cfg.project.checks, ['npm run lint', 'npm run typecheck', 'npm run test', 'npm run build']);
       assert.equal(cfg.project.dev?.command, 'npm run dev -- --port {port}');
-      assert.equal(cfg.delivery, 'auto');
+      assert.equal(cfg.delivery, 'local', 'local is the default');
       // Changes are left for the user to commit.
       const status = gitOut(npmDir, ['status', '--porcelain', '-uall']);
       assert.match(status, /\.ds-factory\/config\.yaml/);
       assert.match(status, /docs\/references\/README\.md/);
       assert.match(status, /\.gitignore/);
       // Rerun keeps config and reports the kept state.
-      const again = initProject(npmDir, { delivery: 'local' });
+      const again = initProject(npmDir, { delivery: 'github' });
       assert.equal(again.configCreated, false);
       assert.ok(again.notes.some((n) => /already exists; left untouched/.test(n)));
-      assert.equal(loadConfig(npmDir).delivery, 'auto');
+      assert.ok(again.notes.some((n) => /says "delivery: local"/.test(n)));
+      assert.equal(loadConfig(npmDir).delivery, 'local');
 
       // pnpm repo without react/dev/lock nuance.
       const pnpmDir = newDir(env, 'pnpm-app');
@@ -365,9 +367,10 @@ test('init existing: detects npm/pnpm/yarn commands, leaves changes uncommitted,
   }
 });
 
-test('init: missing git identity is a clear error for a new project', () => {
+test('init: local delivery works without a git identity, GitHub delivery requires one', () => {
   const env = createTestEnv('ds-factory-init-');
   const dir = newDir(env, 'no-identity');
+  const ghDir = newDir(env, 'no-identity-github');
   const emptyConfig = path.join(env.root, 'empty-gitconfig');
   fs.writeFileSync(emptyConfig, '');
   const prev = {
@@ -377,8 +380,42 @@ test('init: missing git identity is a clear error for a new project', () => {
   try {
     process.env.GIT_CONFIG_GLOBAL = emptyConfig;
     process.env.GIT_CONFIG_NOSYSTEM = '1';
-    assert.throws(() => initProject(dir, { new: true, delivery: 'local' }), /user\.name and user\.email are not configured/);
-    assert.equal(hasHead(dir), false);
+    // Local is the default: init commits with a placeholder kept in this repository only.
+    const res = initProject(dir, { new: true, base: 'dev' });
+    assert.equal(res.committed, true);
+    assert.ok(res.notes.some((n) => /placeholder author/.test(n)));
+    assert.equal(loadConfig(dir).delivery, 'local');
+    assert.equal(gitOut(dir, ['log', '-1', '--format=%an <%ae>']), 'ds-factory <ds-factory@localhost>');
+    assert.equal(fs.readFileSync(emptyConfig, 'utf8'), '', 'the global git config is not touched');
+
+    // Agents commit in a worktree with plain git, so the author must apply there too.
+    const wt = path.join(env.root, 'wt');
+    gitOut(dir, ['worktree', 'add', '-b', 'ds-factory/x', wt, 'dev']);
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'a\n');
+    gitOut(wt, ['add', '-A']);
+    gitOut(wt, ['commit', '-m', 'feat: a']);
+    assert.equal(gitOut(wt, ['log', '-1', '--format=%an']), 'ds-factory');
+
+    // GitHub: refused before anything is written.
+    assert.throws(() => initProject(ghDir, { new: true, delivery: 'github' }), /GitHub delivery needs your own git author/);
+    assert.deepEqual(fs.readdirSync(ghDir), []);
+
+    // The placeholder does not count once the project switches to GitHub.
+    const configFile = path.join(dir, '.ds-factory', 'config.yaml');
+    fs.writeFileSync(configFile, fs.readFileSync(configFile, 'utf8').replace('delivery: local', 'delivery: github'));
+    const brief = path.join(env.root, 'brief.md');
+    fs.writeFileSync(brief, '# A page\n');
+    assert.throws(() => createBriefJob(dir, brief), /GitHub delivery needs your own git author.*"origin" remote/s);
+    assert.throws(() => initProject(dir), /GitHub delivery needs your own git author/);
+    const github = runDoctor(dir).checks.find((c) => c.name === 'github');
+    assert.equal(github?.status, 'error');
+
+    // Following the message replaces the placeholder.
+    gitOut(dir, ['config', 'user.name', 'Ada']);
+    gitOut(dir, ['config', 'user.email', 'ada@example.com']);
+    assert.throws(() => createBriefJob(dir, brief), /GitHub delivery needs an "origin" remote/);
+    initProject(dir);
+    assert.equal(gitOut(dir, ['config', 'user.name']), 'Ada', 'a real author is never replaced');
   } finally {
     if (prev.global === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prev.global;
@@ -1248,12 +1285,12 @@ test('gate: protected-path check ignores protected files merged in from the base
       gitOk(repo, ['push', 'origin', 'main']);
       // Merge the new base into the job worktree (as GitHub delivery sync does).
       const wt = path.join(repo, job.worktree);
-      gitOk(wt, ['fetch', 'origin', 'main']);
-      gitOk(wt, ['merge', '--no-edit', 'origin/main']);
+      job.baseSha = mergeBaseRemote(repo, wt, 'main');
+      assert.notEqual(job.baseSha, baseSha);
 
       const report = await runGate({ repoRoot: repo, job, jobDir: dir });
       assert.equal(report.approvalInvalid, false);
-      assert.deepEqual(protectedChanges(wt, baseSha, 'main'), []);
+      assert.deepEqual(protectedChanges(wt, job.baseSha), []);
       assert.equal(report.ok, true, report.reasons.join('; '));
       assert.equal(report.evidence.newCommits, true);
       assert.equal(report.evidence.cleanTree, true);
@@ -1338,6 +1375,7 @@ test('dashboard: serves jobs, previews and job-only files; enforces token + same
       stage: 'needs-human',
       reason: 'max-rounds',
       round: 3,
+      designHash: 'd'.repeat(64),
     });
     writeJobArtifacts(repo, job3.id);
     fs.writeFileSync(path.join(jobDir(repo, job1.id), 'secrets.yaml'), 'token: nope\n');
@@ -1567,7 +1605,7 @@ test('cli: help, version, unknown command and errors use exit codes 0/1', async 
 
     const version = ioCapture();
     assert.equal(await runCli(['--version'], version.io), 0);
-    assert.equal(version.out[0], '0.1.0');
+    assert.equal(version.out[0], '0.2.0');
 
     const unknown = ioCapture();
     assert.equal(await runCli(['frobnicate'], unknown.io), 1);

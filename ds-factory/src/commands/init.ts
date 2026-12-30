@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, writeFileAtomic } from '../core/fs.js';
-import { BRIEFS_REL, CONFIG_REL, DESIGNS_REL, REFERENCES_REL, RULES_REL, configPath } from '../core/config.js';
-import { branchExists, currentBranch, git, gitUserConfigured, hasHead, isGitRepo, repoRootOf } from '../core/git.js';
-import { githubReady, ensureLabels } from '../sources/github.js';
+import { BRIEFS_REL, CONFIG_REL, DESIGNS_REL, REFERENCES_REL, RULES_REL, configPath, loadConfig } from '../core/config.js';
+import { branchExists, currentBranch, git, gitIdentity, hasHead, isGitRepo, repoRootOf, setPlaceholderAuthor } from '../core/git.js';
+import { ensureLabels, githubProblems, NEEDS_AUTHOR } from '../sources/github.js';
 import type { ProjectSection } from '../core/types.js';
 
 interface InitOptions {
@@ -236,7 +236,8 @@ export function renderConfig(project: ProjectSection, delivery: 'auto' | 'github
   lines.push('  reviewer-design: { model: smart }');
   lines.push('  approver: { model: smart }');
   lines.push('');
-  lines.push('# delivery: auto | github | local. auto = GitHub when origin remote + gh auth work, else local.');
+  lines.push('# delivery: auto | github | local. local needs no GitHub account or git identity.');
+  lines.push('# github needs your git user.name/user.email, an origin remote and gh auth. auto = github when those are ready, else local.');
   lines.push(`delivery: ${delivery}`);
   lines.push('merge_method: squash # squash | merge | rebase (GitHub delivery only)');
   lines.push('max_rounds: 3 # shared build+review round budget; gate fail or review CHANGES consumes a round');
@@ -276,12 +277,20 @@ function askYesNo(question: string): boolean {
   }
 }
 
+/** An existing config is never overwritten, so its delivery setting wins over the option. */
+function configuredDelivery(repoRoot: string): 'auto' | 'github' | 'local' | undefined {
+  try {
+    return loadConfig(repoRoot).delivery;
+  } catch {
+    return undefined;
+  }
+}
+
 export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   if (opts.new && opts.stack && opts.stack !== 'vite-react-ts') {
     throw new Error(`Unsupported --stack "${opts.stack}". Supported preset: vite-react-ts.`);
   }
-  const delivery = opts.delivery ?? 'auto';
-  if (!['auto', 'github', 'local'].includes(delivery)) throw new Error('delivery must be auto, github or local');
+  if (opts.delivery !== undefined && !['auto', 'github', 'local'].includes(opts.delivery)) throw new Error('delivery must be auto, github or local');
   const requestedBase = opts.base === undefined ? undefined : opts.base.trim();
   if (opts.base !== undefined && (!requestedBase || /\s/.test(requestedBase))) {
     throw new Error('--base must be a branch name without whitespace');
@@ -291,6 +300,17 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   const abs = path.resolve(cwd);
   ensureDir(abs);
   const notes: string[] = [];
+
+  // GitHub commits must carry the user's own name. Checked before anything is written.
+  const existingRoot = isGitRepo(abs) ? repoRootOf(abs) : abs;
+  const delivery = configuredDelivery(existingRoot) ?? opts.delivery ?? 'local';
+  if (delivery === 'github' && gitIdentity(existingRoot) !== 'set') {
+    const gitInit = isGitRepo(abs) ? '' : ' In a new folder, run "git init -b main" first.';
+    throw new Error(`GitHub delivery needs ${NEEDS_AUTHOR}.${gitInit} Then rerun "ds-factory init", or use "--delivery local".`);
+  }
+  if (opts.delivery && opts.delivery !== delivery) {
+    notes.push(`${CONFIG_REL} says "delivery: ${delivery}"; edit it there to use "${opts.delivery}".`);
+  }
 
   // Git repo.
   let createdRepo = false;
@@ -314,6 +334,13 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
       git(repoRoot, ['switch', explicitBase]);
       notes.push(`Switched to base branch "${explicitBase}".`);
     }
+  }
+
+  if (gitIdentity(repoRoot) === 'missing') {
+    setPlaceholderAuthor(repoRoot);
+    notes.push(
+      'No git identity found, so commits in this project use the placeholder author "ds-factory". To use your own, run git config user.name and git config user.email in this folder.',
+    );
   }
 
   // Project detection / preset.
@@ -397,11 +424,6 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   // Initial commit when needed (new projects, or an existing repo with no commits yet).
   let committed = false;
   if (opts.new || !hadHead) {
-    if (!gitUserConfigured(repoRoot)) {
-      throw new Error(
-        'Git user.name and user.email are not configured. Set them with "git config user.name ..." and "git config user.email ...", then rerun "ds-factory init".',
-      );
-    }
     git(repoRoot, ['add', '-A']);
     const staged = git(repoRoot, ['diff', '--cached', '--quiet'], { allowFail: true }).status;
     if (staged !== 0) {
@@ -425,10 +447,15 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   }
 
   let labels = false;
-  if (delivery !== 'local' && githubReady(repoRoot)) {
-    ensureLabels(repoRoot);
-    labels = true;
-    notes.push('Ensured GitHub labels: ds-factory, ds-factory:needs-info, ds-factory:needs-design, ds-factory:needs-human.');
+  if (delivery !== 'local') {
+    const problems = githubProblems(repoRoot);
+    if (problems.length === 0) {
+      ensureLabels(repoRoot);
+      labels = true;
+      notes.push('Ensured GitHub labels: ds-factory, ds-factory:needs-info, ds-factory:needs-design, ds-factory:needs-human.');
+    } else {
+      notes.push(`GitHub delivery still needs ${problems.join('; ')}.`);
+    }
   }
 
   return { repoRoot, configCreated, referencesCreated, briefsCreated, gitignoreUpdated, committed, labels, notes };

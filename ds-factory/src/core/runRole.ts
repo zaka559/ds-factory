@@ -4,11 +4,11 @@ import type { AgentRequest, AgentResult, AgentUsage, Job, PlanTask, Role } from 
 import { resolveRole } from './config.js';
 import { buildPrompt } from '../prompts.js';
 import { prepareRoleSkills, packageRoot, detectReact } from './skills.js';
-import { hashDirectory } from './hash.js';
+import { hashDirectory, sha256File } from './hash.js';
 import { snapshotArtifacts, diffSnapshots, outsideScope } from './scope.js';
 import { worktreeSnapshot } from './git.js';
 import { jobDir as resolveJobDir, saveJob } from './jobs.js';
-import { REFERENCES_REL } from './config.js';
+import { CONFIG_REL, REFERENCES_REL, RULES_REL } from './config.js';
 import { runAgent as defaultRunAgent } from '../adapters/index.js';
 
 export interface RoleSpec {
@@ -50,13 +50,21 @@ function readReferencesHash(referencesDir: string): { hash?: string; error?: str
 }
 
 function takeWorktreeSnapshot(worktree: string): string | undefined {
-  if (!fs.existsSync(worktree)) return undefined;
-  try {
-    return worktreeSnapshot(worktree);
-  } catch {
-    return undefined;
-  }
+  return fs.existsSync(worktree) ? worktreeSnapshot(worktree) : undefined;
 }
+
+/** Live copies in the main checkout. The gate only sees the copies on the job branch. */
+function protectedFileHashes(repoRoot: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const rel of [CONFIG_REL, RULES_REL, 'AGENTS.md', 'CLAUDE.md']) {
+    const abs = path.join(repoRoot, rel);
+    if (fs.existsSync(abs)) files[rel] = sha256File(abs);
+  }
+  return files;
+}
+
+/** These roles revise their previous output, and a human approves the result. */
+const REVISES_OUTPUT: Role[] = ['planner', 'designer'];
 
 function agentTimeoutMs(): number {
   const raw = Number(process.env.DS_FACTORY_AGENT_TIMEOUT_MS ?? '');
@@ -66,7 +74,9 @@ function agentTimeoutMs(): number {
 /**
  * Run one or more role agents for the same job, enforcing:
  * - docs/references unchanged (hashed before/after),
- * - worktree unchanged for non-builder roles,
+ * - protected files in the main checkout unchanged,
+ * - worktree (or the main checkout, before a worktree exists) unchanged for non-builder roles,
+ * - old output removed first, so a role that writes nothing cannot pass on a leftover file,
  * - job-folder writes limited to the union of the roles' allowed scopes.
  */
 export async function runAgentSpecs(
@@ -85,9 +95,15 @@ export async function runAgentSpecs(
   if (beforeRefs.error) {
     return { violation: `references-invalid: ${beforeRefs.error}`, outcomes: [] };
   }
+  const beforeProtected = protectedFileHashes(repoRoot);
+  for (const spec of specs) {
+    if (spec.outputHint && !REVISES_OUTPUT.includes(spec.role)) fs.rmSync(spec.outputHint, { force: true });
+  }
   const beforeArtifacts = snapshotArtifacts(jobDir);
+  // Only intake runs before the worktree exists. Every other role must have one.
+  const workdir = !fs.existsSync(worktree) && specs.every((s) => s.role === 'intake') ? repoRoot : worktree;
   const hasNonBuilder = specs.some((s) => s.role !== 'builder');
-  const beforeWorktree = hasNonBuilder ? takeWorktreeSnapshot(worktree) : undefined;
+  const beforeWorktree = hasNonBuilder ? takeWorktreeSnapshot(workdir) : undefined;
 
   const react = detectReact(worktree, job.config.project.root);
   const tasks = specs[0]?.tasks;
@@ -113,11 +129,11 @@ export async function runAgentSpecs(
         react,
       });
       const resolved = resolveRole(job.config, spec.role);
-      const cwd = fs.existsSync(worktree) ? worktree : repoRoot;
+      if (!fs.existsSync(workdir)) throw new Error(`Job worktree is missing: ${job.worktree}`);
       const req: AgentRequest = {
         role: spec.role,
         prompt,
-        cwd,
+        cwd: workdir,
         harness: resolved.harnessName,
         mode: resolved.mode,
         command: resolved.command,
@@ -164,9 +180,14 @@ export async function runAgentSpecs(
     return { violation: 'references-modified: docs/references changed during an agent run', outcomes };
   }
 
+  const protectedDiff = diffSnapshots(beforeProtected, protectedFileHashes(repoRoot)).changed;
+  if (protectedDiff.length > 0) {
+    return { violation: `protected-modified: ${protectedDiff.join(', ')} changed during an agent run`, outcomes };
+  }
+
   // Worktree check for non-builder roles.
   if (hasNonBuilder) {
-    const afterWorktree = takeWorktreeSnapshot(worktree);
+    const afterWorktree = takeWorktreeSnapshot(workdir);
     if (afterWorktree !== beforeWorktree) {
       return { violation: 'worktree-modified: a non-builder role changed the git worktree', outcomes };
     }

@@ -25,6 +25,23 @@ interface LockHandle {
   release(): void;
 }
 
+/** Remove a dead lock. Renaming first means two waiters cannot both take it, or delete a fresh one. */
+function clearStaleLock(lockPath: string, expected: string): boolean {
+  const aside = `${lockPath}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.renameSync(lockPath, aside);
+    const ours = fs.readFileSync(aside, 'utf8') === expected;
+    if (!ours) fs.linkSync(aside, lockPath); // someone else re-locked in between: put it back
+    fs.unlinkSync(aside);
+    return ours;
+  } catch {
+    return false;
+  }
+}
+
+/** A lock without readable content may still be being written; only an old one is dead. */
+const CORRUPT_LOCK_MS = 10_000;
+
 export function tryAcquireLock(lockPath: string): LockHandle | null {
   ensureDir(path.dirname(lockPath));
   const data: LockData = { pid: process.pid, token: randomBytes(8).toString('hex'), startedAt: new Date().toISOString() };
@@ -48,22 +65,21 @@ export function tryAcquireLock(lockPath: string): LockHandle | null {
     };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    let raw: string;
+    let ageMs: number;
     try {
-      const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as LockData;
-      if (!isPidAlive(cur.pid)) {
-        fs.unlinkSync(lockPath);
-        return tryAcquireLock(lockPath);
-      }
+      raw = fs.readFileSync(lockPath, 'utf8');
+      ageMs = Date.now() - fs.statSync(lockPath).mtimeMs;
     } catch {
-      // Corrupt or removed lock: try once to clear if old.
-      try {
-        fs.unlinkSync(lockPath);
-        return tryAcquireLock(lockPath);
-      } catch {
-        /* fallthrough */
-      }
+      return null; // released just now; the caller retries
     }
-    return null;
+    let dead: boolean;
+    try {
+      dead = !isPidAlive((JSON.parse(raw) as LockData).pid);
+    } catch {
+      dead = ageMs > CORRUPT_LOCK_MS;
+    }
+    return dead && clearStaleLock(lockPath, raw) ? tryAcquireLock(lockPath) : null;
   }
 }
 
@@ -74,7 +90,9 @@ function runLockPath(repoRoot: string): string {
 export function acquireRunLock(repoRoot: string): LockHandle {
   const handle = tryAcquireLock(runLockPath(repoRoot));
   if (!handle) {
-    throw new Error('Another "ds-factory run" is already active in this repository.');
+    throw new Error(
+      `Another "ds-factory run" is already active in this repository. If none is running, delete ${path.join(JOBS_REL, '.run.lock')}.`,
+    );
   }
   return handle;
 }

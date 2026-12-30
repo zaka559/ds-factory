@@ -23,7 +23,7 @@ import {
 import { startDashboard } from './dashboard/server.js';
 import { writeHandoff } from './commands/handoff.js';
 import { migrateLayout } from './commands/migrate-layout.js';
-import type { Job } from './core/types.js';
+import { TERMINAL_STAGES, type Job } from './core/types.js';
 
 interface CliIO {
   out: (line: string) => void;
@@ -33,7 +33,7 @@ interface CliIO {
 const HELP = `ds-factory — tiny local UI/UX design + front-end changes runtime
 
 Usage:
-  ds-factory init [--new] [--stack vite-react-ts] [--delivery auto|github|local] [--base <branch>]
+  ds-factory init [--new] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]
   ds-factory doctor
   ds-factory brief <file> [--title <title>]
   ds-factory run [job|issue]
@@ -73,6 +73,9 @@ Exit codes: 0 success, 1 error or doctor found problems.
 Run "ds-factory <command> --help" is not needed; this README-style help lists every flag.
 Full guide: see the package README.md.
 `;
+
+/** Refused when DS_FACTORY_AGENT is set (see agentEnv). A guard rail, not a sandbox. */
+const HUMAN_COMMANDS = new Set(['approve', 'request-changes', 'feedback', 'redesign', 'retry', 'reject', 'reply', 'dashboard']);
 
 interface ParsedArgs {
   positionals: string[];
@@ -243,12 +246,17 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
   const command = args[0];
   const rest = args.slice(1);
 
+  if (process.env.DS_FACTORY_AGENT && HUMAN_COMMANDS.has(command)) {
+    io.err(`Error: "${command}" is a human decision and cannot be run by an agent or a project command.`);
+    return 1;
+  }
+
   try {
     switch (command) {
       case 'init': {
         const parsed = parseArgs(rest, new Set(['--stack', '--delivery', '--base']));
         if (parsed.flags['--help'] === true) {
-          io.out('Usage: ds-factory init [--new] [--stack vite-react-ts] [--delivery auto|github|local] [--base <branch>]');
+          io.out('Usage: ds-factory init [--new] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]');
           return 0;
         }
         const delivery = parsed.flags['--delivery'];
@@ -412,10 +420,15 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
       }
       case 'prompt': {
         const parsed = parseArgs(rest, new Set());
-        const query = parsed.positionals[0] ?? '1';
         const cwd = process.cwd();
-        const job = resolveJob(cwd, query);
-        const dir = path.join(repoRootOf(cwd), '.ds-factory', 'jobs', job.id);
+        const root = repoRootForStatus(cwd);
+        const query = parsed.positionals[0];
+        const job = query ? resolveJob(root, query) : listJobs(root).find((j) => !TERMINAL_STAGES.includes(j.stage));
+        if (!job) {
+          io.out('No active job. Create one with "ds-factory brief <file>".');
+          return 0;
+        }
+        const dir = path.join(root, JOBS_REL, job.id);
         io.out(`Job: ${job.id}`);
         io.out(`Stage: ${job.stage}`);
         const next: string[] = [];

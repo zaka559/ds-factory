@@ -3,9 +3,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { CONFIG_REL, REFERENCES_REL, RULES_REL, loadConfig } from '../core/config.js';
-import { currentBranch, gitUserConfigured, hasHead, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
+import { currentBranch, gitIdentity, hasHead, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { verifySkillPins } from '../core/skills.js';
-import { githubReady, hasGithubRemote } from '../sources/github.js';
+import { githubProblems } from '../sources/github.js';
 import type { ProjectConfig } from '../core/types.js';
 
 // createRequire is needed because this package is ESM.
@@ -72,7 +72,16 @@ export function runDoctor(cwd: string): DoctorReport {
   }
   const repoRoot = repoRootOf(cwd);
   add('git-repo', 'ok', `Repository root: ${repoRoot}`);
-  add('git-identity', gitUserConfigured(repoRoot) ? 'ok' : 'error', gitUserConfigured(repoRoot) ? 'user.name and user.email are set' : 'Set git user.name and user.email before running jobs');
+  const identity = gitIdentity(repoRoot);
+  add(
+    'git-identity',
+    identity === 'missing' ? 'error' : 'ok',
+    identity === 'set'
+      ? 'user.name and user.email are set'
+      : identity === 'placeholder'
+        ? 'Commits use the placeholder author "ds-factory" (local delivery only)'
+        : 'No commit author. Run "ds-factory init" to add a placeholder for local delivery, or set git user.name and user.email',
+  );
   add('git-head', hasHead(repoRoot) ? 'ok' : 'error', hasHead(repoRoot) ? 'Repository has at least one commit' : 'Repository has no commits yet');
 
   let config: ProjectConfig | undefined;
@@ -122,13 +131,9 @@ export function runDoctor(cwd: string): DoctorReport {
     if (config.delivery === 'local') {
       add('github', 'ok', 'delivery: local (GitHub not required)');
     } else {
-      const ready = githubReady(repoRoot);
-      const remote = hasGithubRemote(repoRoot);
-      const detail = ready
-        ? 'origin remote and gh auth are ready'
-        : !remote
-          ? 'No "origin" remote; GitHub delivery unavailable'
-          : 'gh CLI missing or not authenticated (run "gh auth login")';
+      const problems = githubProblems(repoRoot);
+      const ready = problems.length === 0;
+      const detail = ready ? 'commit author, origin remote and gh auth are ready' : `GitHub delivery needs ${problems.join('; ')}`;
       add('github', config.delivery === 'github' ? (ready ? 'ok' : 'error') : ready ? 'ok' : 'warn', config.delivery === 'auto' && !ready ? `${detail}; auto delivery will use local` : detail);
     }
   }

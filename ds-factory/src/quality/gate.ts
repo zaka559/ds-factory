@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Job } from '../core/types.js';
 import { verifyDesignApprovals } from '../core/approvals.js';
 import { parsePlan } from '../core/contracts.js';
-import { gitOut, worktreeClean, hasNewCommits } from '../core/git.js';
+import { currentBranch, git, gitOut, hasNewCommits, headSha, worktreeClean } from '../core/git.js';
 import { writeFileAtomic } from '../core/fs.js';
 import { runCommandList, startDevServer, type CommandResult } from './checks.js';
 import { DEFAULT_VIEWPORTS, type BrowserRunner } from './browser.js';
@@ -26,6 +26,8 @@ export interface GateEvidence {
   protectedPaths: string[];
   cleanTree: boolean;
   newCommits: boolean;
+  /** Commit the checks ran against. */
+  headSha?: string;
   commands: Array<{ command: string; ok: boolean; code: number | null; timedOut: boolean; stdout?: string; stderr?: string }>;
   browser?: {
     ran: boolean;
@@ -47,39 +49,28 @@ interface GateReport {
 }
 
 export function isProtectedPath(rel: string): boolean {
-  const norm = rel.replace(/\\/g, '/');
+  // Case-insensitive: on Windows and macOS "agents.md" replaces "AGENTS.md".
+  const norm = rel.replace(/\\/g, '/').toLowerCase();
   return (
     norm === '.ds-factory/config.yaml' ||
     norm === 'docs/rules.md' ||
-    norm === 'AGENTS.md' ||
-    norm === 'CLAUDE.md' ||
+    norm === 'agents.md' ||
+    norm === 'claude.md' ||
     norm === 'docs/references' ||
     norm.startsWith('docs/references/')
   );
 }
 
-export function protectedChanges(worktree: string, baseSha: string, baseBranch?: string): string[] {
-  // Three-dot diff: only changes introduced on the job branch, excluding commits
-  // merged in from the base branch (GitHub delivery sync). When the remote base
-  // ref is available it is the better comparison point, because once upstream is
-  // merged into the job branch the old baseSha is an ancestor of both sides.
-  // Uncommitted changes are compared against HEAD for the same reason.
-  let compare = baseSha;
-  if (baseBranch) {
-    const remoteRef = `refs/remotes/origin/${baseBranch}`;
-    const exists = gitOut(worktree, ['rev-parse', '--verify', '--quiet', remoteRef], { allowFail: true });
-    if (exists) compare = remoteRef;
-  }
-  const committed = gitOut(worktree, ['diff', '--name-only', `${compare}...HEAD`], { allowFail: true })
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const working = gitOut(worktree, ['diff', '--name-only', 'HEAD'], { allowFail: true })
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const all = new Set([...committed, ...working].map((p) => p.replace(/\\/g, '/')));
-  return [...all].filter(isProtectedPath).sort();
+/**
+ * Protected files changed on the job branch since `baseSha`. The runtime advances job.baseSha when it
+ * merges a moved base, so branch refs (which a builder could move) are never consulted.
+ * Throws when git cannot answer. --no-renames: a renamed file must show up as removed.
+ * -z: non-ASCII names would otherwise arrive quoted and not match.
+ */
+export function protectedChanges(worktree: string, baseSha: string): string[] {
+  const changed = (range: string): string[] =>
+    git(worktree, ['diff', '--name-only', '--no-renames', '-z', range]).stdout.split('\0').filter(Boolean);
+  return [...new Set([...changed(`${baseSha}...HEAD`), ...changed('HEAD')])].filter(isProtectedPath).sort();
 }
 
 function truncate(text: string, max = 4000): string {
@@ -171,9 +162,11 @@ export async function runGate(args: { repoRoot: string; job: Job; jobDir: string
 
   // 2. Protected paths.
   let protectedPaths: string[] = [];
+  let protectedCheckFailed = false;
   try {
-    protectedPaths = protectedChanges(worktree, job.baseSha, job.baseBranch);
+    protectedPaths = protectedChanges(worktree, job.baseSha);
   } catch (err) {
+    protectedCheckFailed = true;
     reasons.push(`protected-check-failed: ${(err as Error).message}`);
   }
   if (protectedPaths.length > 0) {
@@ -195,24 +188,50 @@ export async function runGate(args: { repoRoot: string; job: Job; jobDir: string
     reasons.push(`commit-check-failed: ${(err as Error).message}`);
   }
   if (!newCommits) reasons.push('no-new-commits: builder must commit at least one change on the job branch');
+  let head: string | undefined;
+  let onJobBranch = false;
+  try {
+    head = headSha(worktree);
+    const branch = currentBranch(worktree);
+    onJobBranch = branch === job.branch;
+    if (!onJobBranch) reasons.push(`wrong-branch: worktree is on "${branch}" but only "${job.branch}" is delivered`);
+  } catch (err) {
+    reasons.push(`branch-check-failed: ${(err as Error).message}`);
+  }
+  const structuralOk = !approvalInvalid && !protectedCheckFailed && protectedPaths.length === 0 && cleanTree && newCommits && onJobBranch;
 
   // 4. Setup + checks (only if the structural checks are sane).
   const commands: CommandResult[] = [];
   const project = job.config.project;
-  if (!approvalInvalid && protectedPaths.length === 0 && cleanTree && newCommits) {
+  const projectDir = path.join(worktree, project.root);
+  if (structuralOk && !fs.existsSync(projectDir)) {
+    reasons.push(`project-root-missing: "${project.root}" does not exist in the worktree`);
+  } else if (structuralOk) {
     const all = [...project.setup, ...project.checks];
-    const res = await runCommandList(worktree, all, deps.checkTimeoutMs ?? 300_000);
+    const res = await runCommandList(projectDir, all, deps.checkTimeoutMs ?? 300_000);
     commands.push(...res.results);
     for (const c of res.results) {
       if (!c.ok) {
         reasons.push(`check-failed: \`${c.command}\` exited ${c.code ?? 'none'}${c.timedOut ? ' (timed out)' : ''}`);
       }
     }
+    // What passed must be what is committed. Untracked build output is fine.
+    try {
+      const rewritten = gitOut(worktree, ['status', '--porcelain', '--untracked-files=no']);
+      if (rewritten) {
+        reasons.push(
+          `checks-modified-files: setup/check commands changed tracked files, so the commit is not what was checked. Commit the result: ${rewritten.split('\n').slice(0, 5).map((l) => l.trim()).join(', ')}`,
+        );
+      }
+      if (headSha(worktree) !== head) reasons.push('checks-moved-head: setup/check commands created or switched commits');
+    } catch (err) {
+      reasons.push(`post-check-failed: ${(err as Error).message}`);
+    }
   }
 
   // 5. Browser smoke.
   const evidenceBrowser: NonNullable<GateEvidence['browser']> = { ran: false };
-  if (reasons.length > 0 && commands.length === 0 && (approvalInvalid || protectedPaths.length > 0 || !cleanTree || !newCommits)) {
+  if (!structuralOk) {
     evidenceBrowser.skippedReason = 'structural checks failed';
   } else if (reasons.length > 0) {
     evidenceBrowser.skippedReason = 'commands failed or structural checks failed';
@@ -238,7 +257,7 @@ export async function runGate(args: { repoRoot: string; job: Job; jobDir: string
       const port = await findFreePort();
       let server;
       try {
-        server = await startDevServer(worktree, project.dev.command, project.dev.url, port, deps.readyTimeoutMs ?? 30_000);
+        server = await startDevServer(projectDir, project.dev.command, project.dev.url, port, deps.readyTimeoutMs ?? 30_000);
         const runner = deps.browserRunner ?? playwrightBrowserRunner;
         const result = await runner({
           baseUrl: server.url,
@@ -273,6 +292,7 @@ export async function runGate(args: { repoRoot: string; job: Job; jobDir: string
     protectedPaths,
     cleanTree,
     newCommits,
+    ...(head ? { headSha: head } : {}),
     commands: commands.map((c) => ({
       command: c.command,
       ok: c.ok,

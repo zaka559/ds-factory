@@ -2,9 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Job, Stage } from '../core/types.js';
 import { verifyDesignApprovals } from '../core/approvals.js';
-import { git, currentBranch, worktreeClean, localMerge, removeWorktree, mergeBaseRemote } from '../core/git.js';
+import {
+  currentBranch,
+  git,
+  headSha,
+  isAncestor,
+  localMerge,
+  mergeBaseInto,
+  mergeBaseRemote,
+  removeWorktree,
+  worktreeClean,
+} from '../core/git.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
-import { githubReady, runGh } from '../sources/github.js';
+import { githubProblems, runGh } from '../sources/github.js';
 import { jobDir as resolveJobDir } from '../core/jobs.js';
 
 interface DeliveryResult {
@@ -22,14 +32,26 @@ function fail(reason: string, error: string, resumeStage?: Stage): DeliveryResul
   return { ok: false, reason, error, ...(resumeStage ? { resumeStage } : {}) };
 }
 
+/** Gate the synced branch again. Returns the failure, or undefined after recording the new gated commit. */
+async function regate(repoRoot: string, job: Job, jobDir: string, deps: DeliveryDeps): Promise<DeliveryResult | undefined> {
+  const report = await runGate({ repoRoot, job, jobDir, deps: { ...(deps.gateDeps ?? {}), writeReport: true } });
+  if (report.ok) {
+    job.gatedSha = report.evidence.headSha;
+    return undefined;
+  }
+  if (report.approvalInvalid) return fail('approval-invalid', report.reasons.join('; '));
+  return fail('delivery-regate-failed', `Re-gate after syncing base failed: ${report.reasons.join('; ')}`, 'delivering');
+}
+
 /**
  * Ensure a GitHub draft PR exists for the job (called after the first build, before gate).
  * Pushes only the ds-factory/* job branch.
  */
 export function ensureDraftPr(repoRoot: string, job: Job): DeliveryResult {
   if (job.prNumber) return { ok: true };
-  if (!githubReady(repoRoot)) {
-    return fail('github-not-ready', 'GitHub is not ready: needs origin remote and authenticated gh CLI', 'gate');
+  const problems = githubProblems(repoRoot);
+  if (problems.length > 0) {
+    return fail('github-not-ready', `GitHub delivery needs ${problems.join('; ')}`, 'gate');
   }
   const worktree = path.join(repoRoot, job.worktree);
   const push = git(worktree, ['push', 'origin', `HEAD:refs/heads/${job.branch}`], { allowFail: true });
@@ -72,6 +94,26 @@ export function ensureDraftPr(repoRoot: string, job: Job): DeliveryResult {
   return { ok: true };
 }
 
+/** Why the main checkout cannot take a local merge right now, if anything. */
+function localMergeBlocker(repoRoot: string, job: Job): DeliveryResult | undefined {
+  const branch = currentBranch(repoRoot);
+  if (branch !== job.baseBranch) {
+    return fail(
+      'local-merge-blocked',
+      `Local merge needs the main checkout on "${job.baseBranch}" but it is on "${branch}". Check out "${job.baseBranch}" and run "ds-factory retry ${job.id}".`,
+      'delivering',
+    );
+  }
+  if (!worktreeClean(repoRoot) || fs.existsSync(path.join(repoRoot, '.git', 'MERGE_HEAD'))) {
+    return fail(
+      'local-merge-blocked',
+      'Local merge needs a clean main checkout with no pending changes. Commit/stash your changes and run "ds-factory retry <job>".',
+      'delivering',
+    );
+  }
+  return undefined;
+}
+
 export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps = {}): Promise<DeliveryResult> {
   const jobDir = resolveJobDir(repoRoot, job.id);
   const approvals = verifyDesignApprovals(jobDir, job);
@@ -79,24 +121,39 @@ export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps 
     return fail('approval-invalid', `Approval hashes are invalid: ${approvals.errors.join('; ')}`);
   }
 
+  // A crash after the merge but before the job was saved: nothing left to deliver.
+  if (job.deliveryMode === 'local' && job.gatedSha && isAncestor(repoRoot, job.gatedSha, `refs/heads/${job.baseBranch}`)) {
+    removeWorktree(repoRoot, job.worktree, job.branch);
+    return { ok: true };
+  }
+
+  // Only the commit that passed gate and review may be delivered.
+  const worktree = path.join(repoRoot, job.worktree);
+  if (!fs.existsSync(worktree)) {
+    return fail('worktree-missing', `${job.worktree} is missing. Retry restores it from the job branch and gates it again.`, 'gate');
+  }
+  const head = headSha(worktree);
+  if (head !== job.gatedSha && head !== job.syncedSha) {
+    return fail('delivery-head-changed', `The job branch moved to ${head.slice(0, 12)} after the gate. Retry gates and reviews it again.`, 'gate');
+  }
+
   if (job.deliveryMode === 'local') {
-    const branch = currentBranch(repoRoot);
-    if (branch !== job.baseBranch) {
-      return fail(
-        'local-merge-blocked',
-        `Local merge needs the main checkout on "${job.baseBranch}" but it is on "${branch}". Check out "${job.baseBranch}" and run "ds-factory retry ${job.id}".`,
-        'delivering',
-      );
-    }
-    if (!worktreeClean(repoRoot) || fs.existsSync(path.join(repoRoot, '.git', 'MERGE_HEAD'))) {
-      return fail(
-        'local-merge-blocked',
-        'Local merge needs a clean main checkout with no pending changes. Commit/stash your changes and run "ds-factory retry <job>".',
-        'delivering',
-      );
-    }
+    const blocked = localMergeBlocker(repoRoot, job);
+    if (blocked) return blocked;
     try {
-      localMerge(repoRoot, job.branch, `Merge ds-factory job ${job.id}: ${job.title}`);
+      // The base may have moved since the gate: test the combination before it lands.
+      job.baseSha = mergeBaseInto(worktree, `refs/heads/${job.baseBranch}`);
+      job.syncedSha = headSha(worktree);
+      if (job.syncedSha !== job.gatedSha) {
+        const failed = await regate(repoRoot, job, jobDir, deps);
+        if (failed) return failed;
+        const blockedNow = localMergeBlocker(repoRoot, job);
+        if (blockedNow) return blockedNow;
+        if (headSha(repoRoot) !== job.baseSha) {
+          return fail('local-merge-blocked', `"${job.baseBranch}" moved again during the re-gate. Run "ds-factory retry ${job.id}".`, 'delivering');
+        }
+      }
+      localMerge(repoRoot, job.gatedSha!, `Merge ds-factory job ${job.id}: ${job.title}`);
     } catch (err) {
       return fail(
         'local-merge-conflict',
@@ -111,32 +168,18 @@ export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps 
   // GitHub delivery: draft PR -> sync base -> re-gate -> push -> ready -> merge.
   const draft = ensureDraftPr(repoRoot, job);
   if (!draft.ok) return draft;
-  const worktree = path.join(repoRoot, job.worktree);
   try {
-    mergeBaseRemote(repoRoot, worktree, job.baseBranch);
+    job.baseSha = mergeBaseRemote(repoRoot, worktree, job.baseBranch);
+    job.syncedSha = headSha(worktree);
   } catch (err) {
     return fail('github-sync-failed', `${(err as Error).message}`, 'delivering');
   }
 
   // Re-gate after syncing base. Failure pauses in needs-human without spending a round.
-  const report = await runGate({
-    repoRoot,
-    job,
-    jobDir,
-    deps: { ...(deps.gateDeps ?? {}), writeReport: true },
-  });
-  if (!report.ok) {
-    if (report.approvalInvalid) {
-      return fail('approval-invalid', report.reasons.join('; '));
-    }
-    return fail(
-      'delivery-regate-failed',
-      `Re-gate after syncing base failed: ${report.reasons.join('; ')}`,
-      'delivering',
-    );
-  }
+  const failed = await regate(repoRoot, job, jobDir, deps);
+  if (failed) return failed;
 
-  const push = git(worktree, ['push', 'origin', `HEAD:refs/heads/${job.branch}`], { allowFail: true });
+  const push = git(worktree, ['push', 'origin', `${job.gatedSha}:refs/heads/${job.branch}`], { allowFail: true });
   if (push.status !== 0) {
     return fail('github-push-failed', `git push failed: ${(push.stderr || push.stdout).trim()}`, 'delivering');
   }
@@ -145,7 +188,8 @@ export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps 
     return fail('github-ready-failed', `gh pr ready failed: ${(ready.stderr || ready.stdout).trim()}`, 'delivering');
   }
   const methodFlag = job.config.merge_method === 'merge' ? '--merge' : job.config.merge_method === 'rebase' ? '--rebase' : '--squash';
-  const merge = runGh(['pr', 'merge', String(job.prNumber), methodFlag], repoRoot, { timeoutMs: 120_000 });
+  // --match-head-commit: refuse if someone pushed to the PR branch after our gate.
+  const merge = runGh(['pr', 'merge', String(job.prNumber), methodFlag, '--match-head-commit', job.gatedSha!], repoRoot, { timeoutMs: 120_000 });
   if (!merge.ok) {
     return fail('github-merge-failed', `gh pr merge failed: ${(merge.stderr || merge.stdout).trim()}`, 'delivering');
   }

@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig } from '../core/config.js';
+import { CONFIG_REL, loadConfig } from '../core/config.js';
 import { createJob, jobDir, nextJobId, worktreePath } from '../core/jobs.js';
 import { gitOut, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { writeFileAtomic } from '../core/fs.js';
-import { resolveDeliveryMode } from '../sources/github.js';
+import { githubProblems, resolveDeliveryMode } from '../sources/github.js';
 import type { Job } from '../core/types.js';
 
 function titleFromContent(content: string, fallback: string): string {
@@ -28,6 +28,13 @@ export function createBriefJob(cwd: string, file: string, title?: string): Job {
   }
   const content = fs.readFileSync(absFile, 'utf8');
   if (!content.trim()) throw new Error(`Brief file is empty: ${file}`);
+  const deliveryMode = resolveDeliveryMode(repoRoot, config);
+  if (deliveryMode === 'github') {
+    const problems = githubProblems(repoRoot);
+    if (problems.length > 0) {
+      throw new Error(`GitHub delivery needs ${problems.join('; ')}. To work without GitHub, set "delivery: local" in ${CONFIG_REL}.`);
+    }
+  }
   const jobTitle = (title?.trim() || titleFromContent(content, path.basename(absFile))).slice(0, 120);
   const baseBranch = resolveBaseBranch(repoRoot, config);
   const baseSha = gitOut(repoRoot, ['rev-parse', baseBranch]);
@@ -41,7 +48,7 @@ export function createBriefJob(cwd: string, file: string, title?: string): Job {
     worktree: path.relative(repoRoot, worktreePath(repoRoot, id)).replace(/\\/g, '/'),
     branch: `ds-factory/${id}`,
     config,
-    deliveryMode: resolveDeliveryMode(repoRoot, config),
+    deliveryMode,
   });
   writeFileAtomic(path.join(jobDir(repoRoot, job.id), 'brief.md'), content);
   return job;

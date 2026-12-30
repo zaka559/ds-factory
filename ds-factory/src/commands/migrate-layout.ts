@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir } from '../core/fs.js';
-import { isGitRepo, repoRootOf } from '../core/git.js';
+import { git, isGitRepo, repoRootOf } from '../core/git.js';
 
 interface MoveResult { from: string; to: string; moved: boolean; skipped?: string }
 
@@ -33,7 +33,15 @@ function updateGitignore(repoRoot: string): boolean {
   return true;
 }
 
-function rewriteJobWorktrees(repoRoot: string, moved: MoveResult[]): number {
+/** A moved worktree folder and .git/worktrees point at each other by path; git must relink them. */
+function repairWorktrees(repoRoot: string): void {
+  const dir = path.join(repoRoot, '.ds-factory', 'worktrees');
+  if (!fs.existsSync(dir)) return;
+  const paths = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name));
+  if (paths.length > 0) git(repoRoot, ['worktree', 'repair', ...paths], { allowFail: true });
+}
+
+function rewriteJobWorktrees(repoRoot: string): number {
   const jobsDir = path.join(repoRoot, '.ds-factory', 'jobs');
   if (!fs.existsSync(jobsDir)) return 0;
   let changed = 0;
@@ -44,10 +52,9 @@ function rewriteJobWorktrees(repoRoot: string, moved: MoveResult[]): number {
     const raw = fs.readFileSync(jf, 'utf8');
     const json = JSON.parse(raw) as { worktree?: string };
     if (!json.worktree) continue;
-    const normalized = json.worktree.replace(/\\/g, '/');
-    if (!normalized.includes('/.worktrees/') && !normalized.endsWith('/.worktrees')) continue;
-    const next = json.worktree.replace(/[\\/]?\.worktrees[\\/]/, path.sep + '.ds-factory' + path.sep + 'worktrees' + path.sep).replace(/[\\/]?\.worktrees$/, path.sep + '.ds-factory' + path.sep + 'worktrees');
-    if (next !== json.worktree) {
+    // Stored relative to the repo root, for example ".worktrees/0001-title".
+    const next = json.worktree.replace(/\\/g, '/').replace(/^(\.\/)?\.worktrees\//, '.ds-factory/worktrees/');
+    if (next !== json.worktree.replace(/\\/g, '/')) {
       json.worktree = next;
       fs.writeFileSync(jf, JSON.stringify(json, null, 2) + '\n', 'utf8');
       changed++;
@@ -65,6 +72,7 @@ export function migrateLayout(cwd: string): { repoRoot: string; moves: MoveResul
   moveIfExists(repoRoot, path.join('ds-factory', 'references'), path.join('docs', 'references'), moves);
   moveIfExists(repoRoot, '.worktrees', path.join('.ds-factory', 'worktrees'), moves);
   const gitignoreUpdated = updateGitignore(repoRoot);
-  const jobWorktreesUpdated = rewriteJobWorktrees(repoRoot, moves);
+  repairWorktrees(repoRoot);
+  const jobWorktreesUpdated = rewriteJobWorktrees(repoRoot);
   return { repoRoot, moves, gitignoreUpdated, jobWorktreesUpdated };
 }

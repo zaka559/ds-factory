@@ -109,16 +109,22 @@ export function parsePlan(markdown: string): PlanTask[] {
   return tasks;
 }
 
+/** Find the value of a standalone `LABEL: VALUE` line. Contradictory lines are an error, never "first one wins". */
+function singleOutcome(markdown: string, label: string, values: string): string | undefined {
+  const found = new Set([...markdown.matchAll(new RegExp(`^\\s*${label}:\\s*(${values})\\s*$`, 'gm'))].map((m) => m[1]));
+  if (found.size > 1) throw new Error(`conflicting ${label} lines: ${[...found].join(', ')}`);
+  return [...found][0];
+}
+
 export function parseVerdict(markdown: string): 'PASS' | 'CHANGES' {
-  const m = markdown.match(/^\s*VERDICT:\s*(PASS|CHANGES)\s*$/m);
-  if (!m) throw new Error('review is missing a VERDICT: PASS|CHANGES line');
-  return m[1] as 'PASS' | 'CHANGES';
+  const verdict = singleOutcome(markdown, 'VERDICT', 'PASS|CHANGES');
+  if (!verdict) throw new Error('review is missing a VERDICT: PASS|CHANGES line');
+  return verdict as 'PASS' | 'CHANGES';
 }
 
 export function parseDecision(markdown: string): { decision: 'APPROVE' | 'ESCALATE'; question?: string } {
-  const m = markdown.match(/^\s*DECISION:\s*(APPROVE|ESCALATE)\s*$/m);
-  if (!m) throw new Error('decision.md is missing a DECISION: APPROVE|ESCALATE line');
-  const decision = m[1] as 'APPROVE' | 'ESCALATE';
+  const decision = singleOutcome(markdown, 'DECISION', 'APPROVE|ESCALATE') as 'APPROVE' | 'ESCALATE' | undefined;
+  if (!decision) throw new Error('decision.md is missing a DECISION: APPROVE|ESCALATE line');
   if (decision === 'ESCALATE') {
     const q = markdown.match(/^\s*QUESTION:\s*(.+)$/m);
     return { decision, question: q ? q[1].trim() : markdown.trim() };
@@ -180,6 +186,13 @@ export function validateTaskOutput(taskDir: string): { ok: boolean; previews: st
   walk(previewsDir, '');
   if (previews.length === 0) errors.push('at least one raster preview is required');
   return { ok: errors.length === 0, previews, errors };
+}
+
+/** Quote untrusted text in a fence longer than any backtick run inside it, so the text cannot close the fence. */
+export function fenceUntrusted(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return `${fence}text\n${text}\n${fence}`;
 }
 
 export function hasSummary(markdown: string): boolean {

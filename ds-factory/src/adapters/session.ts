@@ -1,6 +1,7 @@
 ﻿import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir } from '../core/fs.js';
+import { validateTaskOutput } from '../core/contracts.js';
 import { AgentTimeoutError } from './types.js';
 import type { AgentRequest, AgentResult } from '../core/types.js';
 
@@ -11,6 +12,9 @@ function sleep(ms: number): Promise<void> {
 function statMtime(file: string): number {
   try { return fs.statSync(file).mtimeMs; } catch { return 0; }
 }
+
+/** How long to wait for previews once notes.md is there; after that validation reports what is missing. */
+const PREVIEW_GRACE_MS = 120_000;
 
 function readText(file: string): string {
   try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
@@ -62,17 +66,29 @@ export async function runSessionAgent(req: AgentRequest): Promise<AgentResult> {
   ].join('\n'));
 
   const started = Date.now();
+  let seen = '';
+  let settledAt = 0;
   while (Date.now() - started < req.timeoutMs) {
     if (out) {
       const mtime = statMtime(out);
       const text = readText(out);
       const changed = mtime > beforeMtime || (text.length > 0 && text !== beforeText);
-      if (changed && text.trim().length > 0) {
+      // Accept only a file that stopped changing, so a half-written artifact is not picked up.
+      const state = `${mtime}:${text.length}`;
+      if (state !== seen) {
+        seen = state;
+        settledAt = 0;
+      } else if (settledAt === 0) {
+        settledAt = Date.now();
+      }
+      const waitForPreviews =
+        req.role === 'designer' && Date.now() - settledAt < PREVIEW_GRACE_MS && !validateTaskOutput(path.dirname(out)).ok;
+      if (changed && text.trim().length > 0 && settledAt > 0 && !waitForPreviews) {
         fs.writeFileSync(path.join(req.logDir, `session-${req.role}-${Date.now()}.log`), `completed\nprompt=${promptFile}\noutput=${out}\n`, 'utf8');
         return { text, sessionId: req.sessionId };
       }
     }
-    await sleep(2000);
+    await sleep(1000);
   }
   throw new AgentTimeoutError(`Session mode timed out after ${req.timeoutMs}ms waiting for ${out ?? 'output'}`);
 }
