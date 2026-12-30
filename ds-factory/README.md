@@ -13,15 +13,36 @@ Small local runtime for UI/UX design + front-end delivery. Agents do the work; t
 - Node.js 24+
 - git with `user.name` / `user.email`
 - A harness CLI (`opencode` or `claude`) + configured MCP design tool
-- Playwright Chromium: `npx playwright install chromium`
+- Playwright Chromium (installed in step 1 below)
 - `gh` auth only for GitHub delivery
 
-## Install (per project)
+## Install in a project
 
-```sh
-npm install --save-dev ds-factory
-npx ds-factory --version
-```
+ds-factory is not published on npm. Get it from GitHub once, then install it in each project from that folder.
+
+1. Clone and build (needs access to the repository):
+
+   ```sh
+   git clone https://github.com/zaka559/skills.git
+   cd skills/ds-factory
+   npm ci
+   npx playwright install chromium
+   ```
+
+   `npm ci` also builds the CLI. Install Chromium from this folder so its version matches.
+
+2. In your project folder, install it by path:
+
+   ```sh
+   npm install --no-save /path/to/skills/ds-factory
+   npx ds-factory --version
+   ```
+
+   On Windows the path looks like `E:\Projects\skills\ds-factory`. `--no-save` keeps this machine's path out of your `package.json`. A later `npm install` in the project can remove the link; run the command again if `npx ds-factory` stops working.
+
+3. Set up the project as shown below, then run `npx ds-factory doctor`.
+
+To update: run `git pull` and `npm ci` in `skills/ds-factory`. Projects link to that folder, so they use the new version right away.
 
 ## Setup
 
@@ -30,7 +51,7 @@ npx ds-factory --version
 ```sh
 mkdir my-app && cd my-app
 npm init -y
-npm install --save-dev ds-factory
+npm install --no-save /path/to/skills/ds-factory
 npx ds-factory init --new --delivery local --base dev
 ```
 
@@ -39,7 +60,7 @@ npx ds-factory init --new --delivery local --base dev
 ### Existing project
 
 ```sh
-npm install --save-dev ds-factory
+npm install --no-save /path/to/skills/ds-factory
 npx ds-factory init --delivery local --base dev   # base branch must already exist locally
 ```
 
