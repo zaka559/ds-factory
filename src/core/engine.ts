@@ -156,7 +156,7 @@ async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (
   const res = await runSingleWithValidation<IntakeResult>(
     repoRoot,
     job,
-    { role: 'intake', allowed: ['intake.md'] },
+    { role: 'intake', allowed: ['intake.md'], outputHint: path.join(dir, 'intake.md') },
     deps,
     () => {
       const md = fs.readFileSync(path.join(dir, 'intake.md'), 'utf8');
@@ -242,7 +242,7 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
   const res = await runSingleWithValidation<PlanTask[]>(
     repoRoot,
     job,
-    { role: 'planner', allowed: ['plan.md'] },
+    { role: 'planner', allowed: ['plan.md'], outputHint: path.join(dir, 'plan.md') },
     deps,
     () => {
       const md = fs.readFileSync(path.join(dir, 'plan.md'), 'utf8');
@@ -291,6 +291,7 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
       allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`],
       task,
       tasks,
+      outputHint: path.join(taskDir, 'notes.md'),
     },
     deps,
     () => {
@@ -331,7 +332,7 @@ async function handleSpec(repoRoot: string, job: Job, deps: EngineDeps, log: (li
   const res = await runSingleWithValidation<true>(
     repoRoot,
     job,
-    { role: 'spec-writer', allowed: ['spec.md'], tasks: approvals.tasks },
+    { role: 'spec-writer', allowed: ['spec.md'], tasks: approvals.tasks, outputHint: path.join(dir, 'spec.md') },
     deps,
     () => {
       const md = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
@@ -364,6 +365,7 @@ async function handleBuild(repoRoot: string, job: Job, deps: EngineDeps, log: (l
       role: 'builder',
       allowed: ['build.md'],
       tasks: approvals.tasks,
+      outputHint: path.join(dir, 'build.md'),
       ...(job.builderSessionId ? { sessionId: job.builderSessionId } : {}),
     },
     deps,
@@ -449,6 +451,7 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       allowed: [r.rel],
       tasks,
       round,
+      outputHint: path.join(dir, r.rel),
     }));
     const batch = await runAgentSpecs(repoRoot, job, specs, deps);
     if (batch.violation) {
@@ -500,7 +503,7 @@ async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: 
   const res = await runSingleWithValidation<{ decision: 'APPROVE' | 'ESCALATE'; question?: string }>(
     repoRoot,
     job,
-    { role: 'approver', allowed: ['decision.md'] },
+    { role: 'approver', allowed: ['decision.md'], outputHint: path.join(dir, 'decision.md') },
     deps,
     () => {
       const md = fs.readFileSync(path.join(dir, 'decision.md'), 'utf8');
