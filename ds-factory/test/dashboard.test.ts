@@ -239,3 +239,30 @@ test('dashboard page: the copy button is an icon with a name, and the active vie
     await browser.close();
   }
 });
+
+test('dashboard page: cards show design progress, and why a job needs you', async (t) => {
+  const browser = await openBrowser();
+  if (!browser) return t.skip('no browser installed');
+  try {
+    await withDashboard(async ({ repo, ids, url }) => {
+      const [a, b] = ids;
+      const page = await browser.newPage();
+      const card = async (id: string): Promise<string> => {
+        await page.goto(url);
+        return page.locator(`[data-job="${id}"]`).innerText();
+      };
+      saveJob(repo, { ...loadJob(repo, a), taskIndex: 1, taskApprovals: { T1: 'x' }, stage: 'needs-info', question: 'Which <b>currency</b>?' });
+      saveJob(repo, { ...loadJob(repo, b), stage: 'needs-human', reason: 'max-rounds' });
+      assert.match(await card(a), /Which <b>currency<\/b>\?/);
+      assert.match(await card(a), /1 of 2 designs approved/);
+      assert.match(await card(b), /did not pass its checks/);
+      assert.match(await card(b), /0 of 2 designs approved/);
+
+      // An old question is not shown once the agents have the job again.
+      saveJob(repo, { ...loadJob(repo, a), stage: 'design' });
+      assert.doesNotMatch(await card(a), /currency/);
+    });
+  } finally {
+    await browser.close();
+  }
+});

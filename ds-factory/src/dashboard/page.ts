@@ -74,6 +74,7 @@ export const PAGE = String.raw`<!doctype html>
   .ago { display: block; margin-bottom: 10px; color: var(--ink-soft); font-size: 13px; }
   .fact { display: flex; align-items: center; gap: 9px; margin-top: 7px; color: var(--ink-soft); font-size: 13px; }
   .fact.you { color: var(--ink); font-weight: 600; }
+  .why { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; margin-top: 5px; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; }
   .card img { display: block; width: 100%; aspect-ratio: 2; margin-top: 11px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; object-position: top; }
   .more { justify-self: start; padding: 4px 2px; border: 0; background: none; color: var(--accent); font-weight: 500; }
 
@@ -81,11 +82,12 @@ export const PAGE = String.raw`<!doctype html>
   .list .col { margin-bottom: 20px; }
   .list .col:not(:has(.card)) { display: none; }
   .list .cards { gap: 0; border: 1px solid var(--line); border-radius: 10px; }
-  .list .card { display: grid; grid-template-columns: minmax(0, 1fr) 210px 130px; align-items: center; gap: 0 20px; border: 0; border-radius: 10px; }
+  .list .card { display: grid; grid-template-columns: minmax(0, 1fr) 200px 180px; align-items: center; gap: 0 20px; border: 0; border-radius: 10px; }
   .list .card + .card { border-top: 1px solid var(--line); border-radius: 0; }
   .list .card:hover { background: var(--field); }
   .list .card img { display: none; }
   .list .fact, .list .ago { margin: 0; }
+  .list .why { grid-row: 2; grid-column: 1; -webkit-line-clamp: 1; margin-top: 2px; }
   .list .more { padding: 10px 12px; }
 
   .empty { max-width: 520px; margin: 11vh auto; text-align: center; }
@@ -140,6 +142,7 @@ export const PAGE = String.raw`<!doctype html>
     .col { scroll-snap-align: start; }
     .list .card { grid-template-columns: minmax(0, 1fr); }
     .list .fact { margin: 7px 0 0; }
+    .list .why { grid-row: auto; }
     .part { padding: 20px 16px 0; }
     .sheet-top { padding: 18px 64px 16px 16px; }
     .close { top: 14px; right: 14px; }
@@ -251,10 +254,12 @@ const ICONS = { copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><pat
 
 function card(job) {
   const kind = isYours(job) ? 'you' : isFinished(job) ? job.stage : 'agent';
+  const why = job.stage === 'needs-info' ? job.question : job.stage === 'needs-human' ? job.question || reasonOf(job) : '';
   return '<button type="button" class="card" data-key="' + esc(job.id) + '" data-job="' + esc(job.id) + '">' +
     '<span><span class="name">' + esc(job.title) + '</span><span class="ago">' + ago(job.updatedAt) + '</span></span>' +
     '<span class="fact' + (kind === 'you' ? ' you' : '') + '">' + icon(ICONS[kind]) + '<span>' + esc(where(job)) + '</span></span>' +
-    (job.taskCount ? '<span class="fact">' + icon(ICONS.tasks) + '<span>' + count(job.taskCount, 'design task') + '</span></span>' : '') +
+    (why ? '<span class="why">' + esc(why) + '</span>' : '') +
+    (job.taskCount ? '<span class="fact">' + icon(ICONS.tasks) + '<span>' + job.approvedCount + ' of ' + count(job.taskCount, 'design') + ' approved' + '</span></span>' : '') +
     (job.cover ? '<img src="' + esc(job.cover) + '" alt="">' : '') + '</button>';
 }
 

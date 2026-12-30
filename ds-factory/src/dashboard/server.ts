@@ -86,6 +86,7 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
     issue: job.issue,
     taskIndex: job.taskIndex,
     taskCount,
+    approvedCount: Object.keys(job.taskApprovals).length,
     prUrl: job.prUrl,
     updatedAt: job.updatedAt,
     question: job.question,
