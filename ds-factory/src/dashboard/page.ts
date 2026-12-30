@@ -77,7 +77,7 @@ export const PAGE = String.raw`<!doctype html>
   .fact { display: flex; align-items: center; gap: 9px; margin-top: 7px; color: var(--ink-soft); font-size: 13px; }
   .who + .fact { margin-top: 11px; }
   .fact.you { color: var(--ink); font-weight: 600; }
-  .card img { display: block; width: 100%; height: 92px; margin-top: 11px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; object-position: top; }
+  .card img { display: block; width: 100%; aspect-ratio: 2; margin-top: 11px; border: 1px solid var(--line); border-radius: 6px; object-fit: cover; object-position: top; }
   .more { justify-self: start; padding: 4px 2px; border: 0; background: none; color: var(--accent); font-weight: 500; }
 
   .board.list { display: block; }
