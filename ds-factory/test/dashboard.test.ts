@@ -36,7 +36,8 @@ test('dashboard page: light surfaces only, and text stays readable on all of the
   }
   assert.ok(contrast(colors.accent, colors.paper) >= 4.5, 'white on the blue button, blue on white');
   const dark = [...PAGE.matchAll(/background(?:-color)?:\s*var\(--([a-z-]+)\)/g)].map((m) => m[1]).filter((n) => n.startsWith('ink'));
-  assert.deepEqual(dark, [], 'no surface uses a text color');
+  assert.deepEqual(dark, ['ink'], 'only the short messages are dark');
+  assert.match(PAGE, /\.toast \{[^}]*background: var\(--ink\); color: var\(--paper\)/);
   assert.match(PAGE, /color-scheme:\s*light/);
   assert.doesNotMatch(PAGE, /prefers-color-scheme/);
   const style = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
@@ -205,8 +206,34 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
       await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('Job is busy'));
       assert.equal(await isOpen(), true);
       assert.equal(await page.inputValue('#message'), 'Text for B');
+      const toast = (await page.locator('#toast').boundingBox())!;
+      assert.ok(toast.y < 60 && Math.abs(toast.x + toast.width / 2 - 650) < 12, 'messages show at the top center');
+      assert.equal(await page.locator('#toast.bad').count(), 1, 'a failure has the red dot');
       assert.equal(await page.textContent('#problem'), '');
       assert.deepEqual(errors, []);
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test('dashboard page: the copy button is an icon with a name, and the active view is blue', async (t) => {
+  const browser = await openBrowser();
+  if (!browser) return t.skip('no browser installed');
+  try {
+    await withDashboard(async ({ repo, ids, url }) => {
+      saveJob(repo, { ...loadJob(repo, ids[0]), stage: 'needs-info', question: 'Which currency?' });
+      const page = await browser.newPage();
+      await page.goto(url);
+      const color = (selector: string): Promise<string> => page.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.equal(await color('[data-view="board"]'), 'rgb(43, 84, 230)');
+      assert.equal(await color('[data-view="list"]'), 'rgb(255, 255, 255)');
+      await page.click(`[data-job="${ids[0]}"]`);
+      const copy = page.getByRole('button', { name: 'Copy command' });
+      assert.equal((await copy.innerText()).trim(), '');
+      assert.equal(await copy.locator('svg').count(), 1);
+      await copy.click();
+      await page.waitForFunction(() => document.querySelector('#toast')?.textContent);
     });
   } finally {
     await browser.close();

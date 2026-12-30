@@ -28,7 +28,7 @@ export const PAGE = String.raw`<!doctype html>
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .app { padding: 20px 28px 32px; }
-  .top { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; min-height: 36px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+  .top { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; min-height: 36px; padding-bottom: 6px; }
   h1 { font-size: 18px; }
   .status { display: flex; align-items: center; gap: 8px; color: var(--ink-soft); }
   .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tone, var(--ink-soft)); }
@@ -39,6 +39,8 @@ export const PAGE = String.raw`<!doctype html>
   .btn:hover { background: var(--field); }
   .btn.go { border-color: var(--accent); background: var(--accent); color: var(--paper); }
   .btn.go:hover { filter: brightness(1.1); }
+  .btn.icon { justify-content: center; width: 36px; padding: 0; color: var(--ink-soft); }
+  .btn.icon:hover { color: var(--accent); }
   .btn:disabled { opacity: .55; cursor: wait; }
   .top .btn { margin-left: auto; }
 
@@ -58,7 +60,7 @@ export const PAGE = String.raw`<!doctype html>
   .view button { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--line); background: var(--paper); color: var(--ink-soft); }
   .view button:first-child { border-radius: 8px 0 0 8px; }
   .view button:last-child { margin-left: -1px; border-radius: 0 8px 8px 0; }
-  .view button[aria-pressed="true"] { position: relative; border-color: var(--accent); color: var(--accent); }
+  .view button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--paper); }
 
   .board { display: grid; grid-template-columns: repeat(6, minmax(190px, 1fr)); gap: 16px; margin: 0 -28px; padding: 20px 28px 12px; overflow-x: auto; }
   .col { min-width: 0; }
@@ -127,9 +129,12 @@ export const PAGE = String.raw`<!doctype html>
   .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .tabs button { min-height: 32px; padding: 3px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink-soft); }
   .tabs button:hover { background: var(--field); }
-  .tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 500; }
+  .tabs button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--paper); }
   pre { margin: 12px 0 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .toast { position: fixed; inset: auto 24px 24px auto; margin: 0; max-width: min(460px, calc(100vw - 48px)); padding: 12px 16px; border: 1px solid var(--line); border-left: 4px solid var(--green); border-radius: 10px; background: var(--paper); color: inherit; box-shadow: 0 16px 40px -12px rgb(60 80 120 / .35); overflow-wrap: anywhere; }
+  .toast { position: fixed; inset: 20px auto auto 50%; margin: 0; padding: 10px 18px 10px 14px; max-width: min(560px, calc(100vw - 32px)); translate: -50% 0; border: 0; border-radius: 12px; background: var(--ink); color: var(--paper); box-shadow: 0 12px 32px -8px rgb(60 80 120 / .5); overflow-wrap: anywhere; }
+  .toast:popover-open { display: flex; align-items: baseline; gap: 10px; }
+  .toast .dot { width: 9px; height: 9px; background: var(--green); }
+  .toast.bad .dot { background: var(--red); }
 
   @media (max-width: 760px) {
     .app { padding: 18px 16px 28px; }
@@ -206,7 +211,7 @@ const colors = (job) => {
   return '--tint:var(--tint-' + tone + ');--state:var(--' + (job.stage === 'needs-human' || job.stage === 'rejected' ? 'red' : isYours(job) ? 'orange' : isFinished(job) ? 'green' : 'blue') + ')';
 };
 const reasonOf = (job) => REASONS[job.reason] || job.reason || '';
-const command = (text) => '<div class="cmd"><code>' + esc(text) + '</code><button type="button" class="btn" data-copy="' + esc(text) + '">Copy command</button></div>';
+const command = (text) => '<div class="cmd"><code>' + esc(text) + '</code><button type="button" class="btn icon" data-copy="' + esc(text) + '" aria-label="Copy command" title="Copy command">' + icon(ICONS.copy) + '</button></div>';
 
 let jobs = [], running = false, allDone = false, filter = 'all', view = localStorage.getItem('ds-factory-view') === 'list' ? 'list' : 'board';
 let selected = null, detail = null, detailKey = '', activeFile = null;
@@ -247,7 +252,7 @@ function ago(iso) {
 }
 
 const icon = (d) => '<svg class="i" viewBox="0 0 16 16" aria-hidden="true">' + d + '</svg>';
-const ICONS = { you: '<circle cx="8" cy="8" r="6"/><path d="M8 4.7v4M8 11.2v.1"/>', agent: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>', done: '<path d="m3 8.5 3.2 3.2L13 5"/>', rejected: '<path d="m4 4 8 8M12 4l-8 8"/>', tasks: '<path d="M2.5 2.5h11v11h-11zM5 8l2 2 4-4"/>' };
+const ICONS = { copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/>', you: '<circle cx="8" cy="8" r="6"/><path d="M8 4.7v4M8 11.2v.1"/>', agent: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>', done: '<path d="m3 8.5 3.2 3.2L13 5"/>', rejected: '<path d="m4 4 8 8M12 4l-8 8"/>', tasks: '<path d="M2.5 2.5h11v11h-11zM5 8l2 2 4-4"/>' };
 
 function card(job) {
   const kind = isYours(job) ? 'you' : isFinished(job) ? job.stage : 'agent';
@@ -300,7 +305,7 @@ async function openJob(id) {
   selected = id; detail = null; detailKey = ''; activeFile = null;
   $('sheet').innerHTML = '';
   $('sheet').showModal();
-  try { await loadDetail(); } catch (err) { if (selected === id) $('sheet').close(); toast(err.message); }
+  try { await loadDetail(); } catch (err) { if (selected === id) $('sheet').close(); toast(err.message, true); }
 }
 
 /** What the person decides about. When it changes, typed text may no longer fit. */
@@ -377,10 +382,11 @@ async function loadFile() {
 }
 
 let toastTimer;
-function toast(text) {
+function toast(text, bad = false) {
   const el = $('toast');
   if (el.matches(':popover-open')) el.hidePopover();
-  el.textContent = text;
+  el.className = bad ? 'toast bad' : 'toast';
+  el.innerHTML = '<span class="dot"></span><span>' + esc(text) + '</span>';
   el.showPopover();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.hidePopover(), 7000);
@@ -404,7 +410,7 @@ async function act(action) {
     await poll();
   } catch (err) {
     if (shown() && $('problem')) $('problem').textContent = err.message;
-    else toast(title + ': ' + err.message);
+    else toast(title + ': ' + err.message, true);
   } finally {
     if (shown()) lock(false);
   }
@@ -426,7 +432,7 @@ document.addEventListener('click', (e) => {
   else if (hit('filter')) { filter = hit('filter').dataset.filter; render(); }
   else if (hit('view')) { view = hit('view').dataset.view; localStorage.setItem('ds-factory-view', view); render(); }
   else if (hit('more')) { allDone = true; render(); }
-  else if (hit('copy')) navigator.clipboard.writeText(hit('copy').dataset.copy).then(() => toast('Copied: ' + hit('copy').dataset.copy), () => toast('Your browser blocked copying. Select the command instead.'));
+  else if (hit('copy')) navigator.clipboard.writeText(hit('copy').dataset.copy).then(() => toast('Copied: ' + hit('copy').dataset.copy), () => toast('Your browser blocked copying. Select the command instead.', true));
   else if (hit('file')) {
     activeFile = hit('file').dataset.file;
     $('sheet').querySelectorAll('[data-file]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.file === activeFile)));
