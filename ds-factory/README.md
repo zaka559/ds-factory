@@ -11,38 +11,26 @@ Small local runtime for UI/UX design + front-end delivery. Agents do the work; t
 ## Requirements
 
 - Node.js 24+
-- git with `user.name` / `user.email`
+- git (no GitHub account or git identity needed for local delivery)
 - A harness CLI (`opencode` or `claude`) + configured MCP design tool
-- Playwright Chromium (installed in step 1 below)
-- `gh` auth only for GitHub delivery
+- Playwright Chromium (installed below)
+- Only for GitHub delivery: your own git `user.name` / `user.email`, an `origin` remote and `gh auth login`
 
 ## Install in a project
 
-ds-factory is not published on npm. Get it from GitHub once, then install it in each project from that folder.
+Run this in your project folder. It installs the ready-built package from this public repository, so you need no clone, build step or GitHub account.
 
-1. Clone and build (needs access to the repository):
+```sh
+npm install --save-dev https://github.com/zaka559/skills/raw/main/ds-factory/release/ds-factory-0.2.0.tgz
+npx playwright install chromium
+npx ds-factory --version
+```
 
-   ```sh
-   git clone https://github.com/zaka559/skills.git
-   cd skills/ds-factory
-   npm ci
-   npx playwright install chromium
-   ```
+Then set up the project as shown below and run `npx ds-factory doctor`.
 
-   `npm ci` also builds the CLI. Install Chromium from this folder so its version matches.
-
-2. In your project folder, install it by path:
-
-   ```sh
-   npm install --no-save /path/to/skills/ds-factory
-   npx ds-factory --version
-   ```
-
-   On Windows the path looks like `E:\Projects\skills\ds-factory`. `--no-save` keeps this machine's path out of your `package.json`. A later `npm install` in the project can remove the link; run the command again if `npx ds-factory` stops working.
-
-3. Set up the project as shown below, then run `npx ds-factory doctor`.
-
-To update: run `git pull` and `npm ci` in `skills/ds-factory`. Projects link to that folder, so they use the new version right away.
+- The package is not on the npm registry, so `npm install ds-factory` does not work.
+- `npm install github:zaka559/skills` does not work either: npm cannot install from a subfolder of a repository.
+- To update, run the same command with the newer file name from [`release/`](https://github.com/zaka559/skills/tree/main/ds-factory/release).
 
 ## Setup
 
@@ -51,17 +39,21 @@ To update: run `git pull` and `npm ci` in `skills/ds-factory`. Projects link to 
 ```sh
 mkdir my-app && cd my-app
 npm init -y
-npm install --no-save /path/to/skills/ds-factory
-npx ds-factory init --new --delivery local --base dev
+npm install --save-dev https://github.com/zaka559/skills/raw/main/ds-factory/release/ds-factory-0.2.0.tgz
+npx playwright install chromium
+npx ds-factory init --new --base dev
 ```
+
+Delivery is `local` by default: finished work is merged into your base branch on this machine. If git has no `user.name` / `user.email`, init sets a placeholder commit author ("ds-factory") for this project only. Add `--delivery github` to deliver through pull requests; init then requires your own git author.
 
 `init --new` creates `main`, makes the initial commit, then creates/checks out `dev`. It writes `.ds-factory/config.yaml`, `docs/references/` + `docs/briefs/` + `docs/designs/` scaffolding, and ignores `/.ds-factory/jobs/`, `/.ds-factory/worktrees/`, `/node_modules/`.
 
 ### Existing project
 
 ```sh
-npm install --no-save /path/to/skills/ds-factory
-npx ds-factory init --delivery local --base dev   # base branch must already exist locally
+npm install --save-dev https://github.com/zaka559/skills/raw/main/ds-factory/release/ds-factory-0.2.0.tgz
+npx playwright install chromium
+npx ds-factory init --base dev   # base branch must already exist locally
 ```
 
 Init detects package manager/scripts and never overwrites existing ds-factory files.
@@ -90,7 +82,7 @@ roles:
   reviewer-code: { model: smart }
   reviewer-design: { model: vision }
   approver: { model: smart }
-delivery: local                   # local | github | auto
+delivery: local                   # local (default) | github | auto (github when it is ready, else local)
 ```
 
 Add mood-board files to `docs/references/` (user-managed, read-only for agents), then:
@@ -135,7 +127,7 @@ npx ds-factory status <job>
 
 | Command | Purpose |
 |---|---|
-| `npx ds-factory init [--new] [--delivery auto\|github\|local] [--base <branch>]` | Setup project/config |
+| `npx ds-factory init [--new] [--delivery local\|github\|auto] [--base <branch>]` | Setup project/config |
 | `npx ds-factory doctor` | Check env/config/harness/skills |
 | `npx ds-factory brief <file> [--title "..."]` | Create local job |
 | `npx ds-factory run [job]` | Advance runnable jobs |
@@ -153,9 +145,12 @@ npx ds-factory status <job>
 
 - Run `doctor` first; fix every ERROR.
 - Approvals are CLI/dashboard only (never GitHub comments).
-- `docs/references/` is read-only for agents; changes during a run => `needs-human`.
-- `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign`. Delivery/resume issue => fix cause, then `retry`.
-- Local delivery needs a clean checkout on `base_branch`. GitHub delivery needs `origin` + `gh auth login`.
+- `docs/references/`, `docs/rules.md`, `AGENTS.md`, `CLAUDE.md` and `.ds-factory/config.yaml` are read-only for agents; changes during a run => `needs-human`. Do not edit them yourself while a run is active.
+- Setup, checks and the dev server run inside `project.root`. The gate fails if a check rewrites tracked files (for example `lint --fix`): commit the result instead.
+- Only the commit that passed gate and review is delivered. If the job branch moves later it is gated and reviewed again; if the base branch moved, it is merged into the job branch and re-gated first.
+- Agents and project commands run with `DS_FACTORY_AGENT=1`; the CLI refuses human decisions there. This is a guard rail, not a sandbox: agents run as your user.
+- `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign` (`feedback` needs a signed-off design). Delivery/resume issue => fix cause, then `retry`.
+- Local delivery needs a clean checkout on `base_branch`. GitHub delivery needs your own git author, `origin` and `gh auth login`; jobs are refused until all three are ready.
 
 ## Dev
 
@@ -163,6 +158,12 @@ npx ds-factory status <job>
 npm install
 npm run build
 npm test
+```
+
+To publish a new version, raise `version` in `package.json`, change the file name in the install commands above, then build the package and commit it. Never replace an existing file in `release/`: projects lock its checksum.
+
+```sh
+npm pack --pack-destination release
 ```
 
 Bundled skills keep their authors' `LICENSE` files in `skills/<name>/`; sources and pinned commits are in `skills.lock.json`.
