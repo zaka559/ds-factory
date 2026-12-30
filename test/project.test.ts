@@ -1598,7 +1598,7 @@ test('cli: help, version, unknown command and errors use exit codes 0/1', async 
 
     const version = ioCapture();
     assert.equal(await runCli(['--version'], version.io), 0);
-    assert.equal(version.out[0], '0.2.0');
+    assert.equal(version.out[0], '0.3.0');
 
     const unknown = ioCapture();
     assert.equal(await runCli(['frobnicate'], unknown.io), 1);
