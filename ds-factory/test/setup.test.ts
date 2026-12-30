@@ -6,7 +6,9 @@ import YAML from 'yaml';
 import { initProject } from '../src/commands/init.js';
 import { loadConfig, validateConfig } from '../src/core/config.js';
 import { defaultAnswers, designFor, renderConfig, renderRules } from '../src/setup/render.js';
-import type { SetupAnswers } from '../src/setup/types.js';
+import { describeDetection, recommendedAnswers, summarizeAnswers } from '../src/setup/answers.js';
+import { runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
+import type { Detection, HarnessDetection, ModelInfo, SetupAnswers, SetupFlags } from '../src/setup/types.js';
 import { detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
 import { createTestEnv } from './helpers.js';
 import { isModelId, joinCatalogue, presetModels, visionCandidates, type Catalogue } from '../src/setup/models.js';
@@ -330,4 +332,331 @@ test('initProject: writes the given answers and keeps existing rules', async () 
   } finally {
     env.cleanup();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Recommended answers
+// ---------------------------------------------------------------------------
+
+function model(id: string, outputPrice: number | undefined, vision: boolean | undefined, released = '2026-01-01'): ModelInfo {
+  return {
+    id,
+    provider: id.split('/')[0],
+    known: vision !== undefined,
+    eligible: outputPrice !== undefined,
+    ...(vision === undefined ? {} : { vision }),
+    ...(outputPrice === undefined ? {} : { inputPrice: outputPrice / 5, outputPrice }),
+    released,
+  };
+}
+const OPENCODE: HarnessDetection = {
+  name: 'opencode',
+  command: 'opencode',
+  installed: true,
+  version: '2.2.6',
+  models: [
+    model('alpha/free', 0, true),
+    model('alpha/cheap', 2, true),
+    model('opencode/free-text', 0, false, '2026-06-01'),
+    model('opencode/free-eyes', 0, true),
+    model('opencode/big', 20, true),
+    model('opencode/mystery', undefined, undefined),
+  ],
+  mcp: [{ name: 'pencil', connected: true }],
+};
+const CLAUDE: HarnessDetection = {
+  name: 'claude-code',
+  command: 'claude',
+  installed: true,
+  version: '2.3.0',
+  models: ['haiku', 'opus', 'sonnet'].map((id) => ({ id, provider: 'claude', known: true, vision: true, eligible: false })),
+  mcp: [{ name: 'plugin:x:figma', connected: true }],
+};
+const absent = (h: HarnessDetection): HarnessDetection => ({ name: h.name, command: h.command, installed: false, models: [] });
+const machine = (opencode: HarnessDetection, claude: HarnessDetection): Detection => ({ harnesses: [opencode, claude], project: PROJECT, rules: {}, notes: [] });
+const withModels = (...models: ModelInfo[]): HarnessDetection => ({ ...OPENCODE, models });
+
+test('recommended: the installed harness is used, OpenCode when both are', () => {
+  const claude = recommendedAnswers(machine(absent(OPENCODE), CLAUDE), {}).answers;
+  assert.equal(claude.defaultHarness, 'claude-code');
+  assert.deepEqual(claude.harnesses, [{ name: 'claude-code', models: { fast: 'haiku', smart: 'opus', vision: 'opus' } }]);
+  assert.equal(claude.design.tool, 'Figma');
+  const both = recommendedAnswers(machine(OPENCODE, CLAUDE), {}).answers;
+  assert.deepEqual(both.harnesses.map((h) => h.name), ['opencode']);
+  assert.equal(both.mode, 'cli');
+  assert.equal(both.delivery, 'local');
+});
+
+test('recommended: no harness keeps placeholders and says which flag to pass', () => {
+  const { answers, warnings } = recommendedAnswers(machine(absent(OPENCODE), absent(CLAUDE)), {});
+  assert.equal(answers.harnesses[0].models.smart, 'provider/smart-model');
+  assert.ok(warnings.some((w) => w.includes('--model-fast')));
+  assert.ok(warnings.some((w) => /not installed/.test(w)));
+});
+
+test('recommended: free models first, then low cost, never premium', () => {
+  const pick = (...models: ModelInfo[]) => recommendedAnswers(machine(withModels(...models), CLAUDE), {}).answers.harnesses[0].models;
+  assert.deepEqual(pick(...OPENCODE.models), { fast: 'opencode/free-text', smart: 'opencode/free-text', vision: 'opencode/free-eyes' });
+  assert.equal(pick(model('zeta/free', 0, true), model('beta/free', 0, true)).smart, 'beta/free');
+  assert.equal(pick(model('opencode/cheap', 3, true), model('zeta/free', 0, true)).smart, 'zeta/free');
+  assert.equal(pick(model('opencode/big', 20, true), model('beta/cheap', 3, true)).smart, 'beta/cheap');
+  assert.equal(pick(model('opencode/big', 20, true)).smart, 'provider/smart-model');
+});
+
+test('recommended: vision falls back to another provider, never to a higher price', () => {
+  const pick = (...models: ModelInfo[]) => recommendedAnswers(machine(withModels(...models), CLAUDE), {});
+  assert.equal(pick(model('opencode/a', 0, false), model('beta/v', 0, true)).answers.harnesses[0].models.vision, 'beta/v');
+  const none = pick(model('opencode/a', 0, false), model('beta/v', 4, true));
+  assert.equal(none.answers.harnesses[0].models.vision, 'provider/vision-model');
+  assert.ok(none.warnings.some((w) => w.includes('--model-vision')));
+  assert.equal(pick(model('opencode/a', 4, false), model('beta/v', 5, true)).answers.harnesses[0].models.vision, 'beta/v');
+});
+
+test('recommended: design tool is the first connected one, else Pencil with a warning', () => {
+  const tool = (mcp: HarnessDetection['mcp']) => recommendedAnswers(machine({ ...OPENCODE, mcp }, CLAUDE), {});
+  assert.equal(tool([{ name: 'penpot', connected: true }, { name: 'figma', connected: true }]).answers.design.tool, 'Figma');
+  const off = tool([{ name: 'figma', connected: false }]);
+  assert.equal(off.answers.design.tool, 'Pencil (pen.dev)');
+  assert.ok(off.warnings.some((w) => /design tasks will stop until it is connected/i.test(w)));
+  assert.equal(tool([{ name: 'pencil', connected: true }]).warnings.length, 0);
+});
+
+test('recommended: flags override detected values', () => {
+  const flags: SetupFlags = {
+    harness: 'claude-code',
+    mode: 'session',
+    modelFast: 'a',
+    modelSmart: 'b',
+    modelVision: 'c',
+    designTool: 'penpot',
+    delivery: 'github',
+    base: 'dev',
+  };
+  const { answers } = recommendedAnswers(machine(OPENCODE, CLAUDE), flags);
+  assert.deepEqual(answers.harnesses, [{ name: 'claude-code', models: { fast: 'a', smart: 'b', vision: 'c' } }]);
+  assert.deepEqual(
+    [answers.defaultHarness, answers.mode, answers.design.tool, answers.delivery, answers.baseBranch],
+    ['claude-code', 'session', 'Penpot', 'github', 'dev'],
+  );
+});
+
+test('summaries: detection and answers name what matters', () => {
+  const found = describeDetection(machine(OPENCODE, absent(CLAUDE))).join('\n');
+  assert.match(found, /OpenCode 2\.2\.6, 6 models, pencil connected/);
+  assert.match(found, /Claude Code not found/);
+  assert.match(describeDetection(machine({ ...OPENCODE, models: [], mcp: undefined }, CLAUDE)).join('\n'), /models could not be listed, MCP servers could not be checked/);
+  const text = summarizeAnswers(answersWith(CLAUDE_ANSWERS));
+  for (const part of ['opus', 'haiku', '--permission-mode auto', 'Pencil', 'local', 'npm run lint']) assert.ok(text.includes(part), part);
+});
+
+// ---------------------------------------------------------------------------
+// Wizard
+// ---------------------------------------------------------------------------
+
+interface Asked {
+  message: string;
+  choices: Choice<string>[];
+}
+
+/** Answers by a part of the message, in order; anything else takes the initial value. */
+function scripted(script: Array<[RegExp, string]> = [], cancelAt = Infinity): { ui: Prompter; asked: Asked[]; notes: string[] } {
+  const asked: Asked[] = [];
+  const notes: string[] = [];
+  const left = [...script];
+  const answer = (message: string, choices: Choice<string>[], initial: string | undefined): string => {
+    asked.push({ message, choices });
+    if (asked.length === cancelAt) throw new WizardCancelled();
+    const i = left.findIndex(([re]) => re.test(message));
+    const value = i >= 0 ? left.splice(i, 1)[0][1] : (initial ?? choices[0]?.value ?? '');
+    if (choices.length > 0) assert.ok(choices.some((c) => c.value === value), `"${value}" is not offered for "${message}"`);
+    return value;
+  };
+  const choose = async <T extends string>(o: { message: string; choices: Choice<T>[]; initial?: T }): Promise<T> =>
+    answer(o.message, o.choices, o.initial) as T;
+  return {
+    asked,
+    notes,
+    ui: {
+      select: choose,
+      search: choose,
+      text: async (o) => {
+        const value = answer(o.message, [], o.initial);
+        assert.equal(o.validate?.(value), undefined, `"${value}" is refused for "${o.message}"`);
+        return value;
+      },
+      note: (message) => void notes.push(message),
+    },
+  };
+}
+
+function wizardInput(patch: Partial<WizardInput> = {}): WizardInput {
+  const detection = patch.detection ?? machine(OPENCODE, CLAUDE);
+  const flags = patch.flags ?? {};
+  return {
+    detection,
+    flags,
+    initial: recommendedAnswers(detection, flags).answers,
+    askRules: true,
+    gitAuthorSet: true,
+    githubProblems: () => [],
+    validateBase: () => undefined,
+    reviewText: summarizeAnswers,
+    ...patch,
+  };
+}
+
+test('wizard: accepting every suggestion returns the suggestions', async () => {
+  for (const detection of [machine(OPENCODE, CLAUDE), machine(absent(OPENCODE), CLAUDE), machine(absent(OPENCODE), absent(CLAUDE)), machine(withModels(), CLAUDE)]) {
+    const input = wizardInput({ detection });
+    assert.deepEqual(await runWizard(input, scripted().ui), input.initial);
+  }
+});
+
+test('wizard: flags remove their questions', async () => {
+  const flags: SetupFlags = {
+    harness: 'opencode', mode: 'cli', modelFast: 'x/a', modelSmart: 'x/b', modelVision: 'x/c', designTool: 'figma', delivery: 'local', base: 'auto',
+  };
+  const { ui, asked } = scripted();
+  const answers = await runWizard(wizardInput({ flags }), ui);
+  assert.deepEqual(answers?.harnesses[0].models, { fast: 'x/a', smart: 'x/b', vision: 'x/c' });
+  assert.deepEqual(asked.map((a) => a.message).filter((m) => !/^(5\/6|Review)/.test(m)), []);
+});
+
+test('wizard: one model flag asks only for the other two', async () => {
+  const { ui, asked } = scripted();
+  const answers = await runWizard(wizardInput({ flags: { modelSmart: 'x/b' } }), ui);
+  assert.equal(answers?.harnesses[0].models.smart, 'x/b');
+  assert.deepEqual(asked.filter((a) => /^3\/6/.test(a.message)).map((a) => /(fast|smart|vision) model/.exec(a.message)?.[1]), ['fast', 'vision']);
+});
+
+test('wizard: explains what unattended and chat mode mean', async () => {
+  const cli = scripted();
+  await runWizard(wizardInput(), cli.ui);
+  const notes = cli.notes.join('\n');
+  for (const part of ['without asking for each permission', 'your user account', 'paid models', 'model selected in that chat does the work']) {
+    assert.ok(notes.includes(part), part);
+  }
+  assert.doesNotMatch(notes, /advice only/);
+  const session = scripted([[/^2\/6/, 'session']]);
+  assert.equal((await runWizard(wizardInput(), session.ui))?.mode, 'session');
+  assert.match(session.notes.join('\n'), /advice only/);
+});
+
+test('wizard: presets show ids and prices, and empty ones are hidden', async () => {
+  const { ui, asked, notes } = scripted([[/provider/, 'alpha'], [/^3\/6 Models/, 'low']]);
+  const answers = await runWizard(wizardInput(), ui);
+  assert.deepEqual(answers?.harnesses[0].models, { fast: 'alpha/cheap', smart: 'alpha/cheap', vision: 'alpha/cheap' });
+  const presets = asked.find((a) => /^3\/6 Models/.test(a.message))?.choices ?? [];
+  assert.ok(!presets.some((c) => c.value === 'premium'));
+  assert.match(presets.find((c) => c.value === 'low')?.hint ?? '', /alpha\/cheap.*\$0\.4.*\$2/);
+  assert.match(notes.join('\n'), /Free models may use your prompts for training/);
+  assert.match(notes.join('\n'), /subscription may bill differently/);
+});
+
+test('wizard: a single provider is not asked about', async () => {
+  const { ui, asked } = scripted();
+  await runWizard(wizardInput({ detection: machine(withModels(model('a/x', 0, true)), CLAUDE) }), ui);
+  assert.ok(!asked.some((a) => /provider/.test(a.message)));
+});
+
+test('wizard: a preset without a vision model asks for one', async () => {
+  const detection = machine(withModels(model('a/text', 0, false), model('a/eyes', 9, true)), CLAUDE);
+  const { ui, asked } = scripted([[/vision model/, 'a/eyes']]);
+  const answers = await runWizard(wizardInput({ detection }), ui);
+  assert.deepEqual(answers?.harnesses[0].models, { fast: 'a/text', smart: 'a/text', vision: 'a/eyes' });
+  assert.equal(asked.filter((a) => /vision model/.test(a.message)).length, 1);
+});
+
+test('wizard: picking each model hides text-only models from vision', async () => {
+  const { ui, asked } = scripted([[/^3\/6 Models/, 'pick'], [/fast model/, 'alpha/free'], [/smart model/, 'opencode/big'], [/vision model/, 'opencode/mystery']]);
+  const answers = await runWizard(wizardInput(), ui);
+  assert.deepEqual(answers?.harnesses[0].models, { fast: 'alpha/free', smart: 'opencode/big', vision: 'opencode/mystery' });
+  const vision = asked.find((a) => /vision model/.test(a.message))?.choices ?? [];
+  assert.ok(!vision.some((c) => c.value === 'opencode/free-text'));
+  assert.match(vision.find((c) => c.value === 'opencode/mystery')?.hint ?? '', /vision support unknown/);
+});
+
+test('wizard: a model id can be typed, and unsafe ids are refused', async () => {
+  const typed = scripted([[/^3\/6 Models/, 'pick'], [/smart model/, ''], [/Type the smart model id/, 'my/own']]);
+  assert.equal((await runWizard(wizardInput(), typed.ui))?.harnesses[0].models.smart, 'my/own');
+  const unsafe = scripted([[/^3\/6 Models/, 'pick'], [/smart model/, ''], [/Type the smart model id/, 'a&b']]);
+  await assert.rejects(runWizard(wizardInput(), unsafe.ui), /is refused/);
+});
+
+test('wizard: both harnesses can be set up, with one default', async () => {
+  const { ui } = scripted([[/^1\/6 Harness/, 'both'], [/default/, 'claude-code']]);
+  const answers = await runWizard(wizardInput(), ui);
+  assert.deepEqual(answers?.harnesses.map((h) => h.name), ['opencode', 'claude-code']);
+  assert.equal(answers?.defaultHarness, 'claude-code');
+  assert.equal(answers?.harnesses[1].models.smart, 'opus');
+});
+
+test('wizard: changing the harness updates models and design tool suggestions', async () => {
+  const answers = await runWizard(wizardInput(), scripted([[/^1\/6 Harness/, 'claude-code']]).ui);
+  assert.deepEqual(answers?.harnesses, [{ name: 'claude-code', models: { fast: 'haiku', smart: 'opus', vision: 'opus' } }]);
+  assert.equal(answers?.design.tool, 'Figma');
+});
+
+test('wizard: design tools can be typed or picked while disconnected', async () => {
+  const picked = scripted([[/^4\/6 Design/, 'Figma']]);
+  assert.equal((await runWizard(wizardInput(), picked.ui))?.design.tool, 'Figma');
+  assert.match(picked.notes.join('\n'), /design tasks will stop until it is connected/i);
+  const typed = scripted([[/^4\/6 Design/, ''], [/Name of the design tool/, 'Sketch']]);
+  assert.equal((await runWizard(wizardInput(), typed.ui))?.design.tool, 'Sketch');
+});
+
+test('wizard: project commands and rules can be edited', async () => {
+  const { ui } = scripted([
+    [/^5\/6 Project commands/, 'edit'],
+    [/Setup commands/, 'npm ci; npm run gen ;'],
+    [/Check commands/, ''],
+    [/Dev server command/, 'npm start -- {port}'],
+    [/Project type/, 'Web app'],
+    [/Styling/, ' '],
+  ]);
+  const answers = await runWizard(wizardInput(), ui);
+  assert.deepEqual(answers?.project, {
+    root: '.',
+    setup: ['npm ci', 'npm run gen'],
+    checks: [],
+    dev: { command: 'npm start -- {port}', url: 'http://127.0.0.1:{port}' },
+  });
+  assert.deepEqual(answers?.rules, { type: 'Web app' });
+  await assert.rejects(runWizard(wizardInput(), scripted([[/^5\/6 Project commands/, 'edit'], [/Dev server command/, 'npm start']]).ui), /is refused/);
+  const kept = scripted();
+  await runWizard(wizardInput({ askRules: false }), kept.ui);
+  assert.ok(!kept.asked.some((a) => /Project type/.test(a.message)));
+});
+
+test('wizard: GitHub without a git author offers only local or cancel', async () => {
+  const local = scripted([[/^6\/6 Delivery/, 'github']]);
+  const answers = await runWizard(wizardInput({ gitAuthorSet: false }), local.ui);
+  assert.equal(answers?.delivery, 'local');
+  assert.deepEqual(local.asked.find((a) => /git author/.test(a.message))?.choices.map((c) => c.label), ['Use local', 'Cancel setup']);
+  const cancelled = scripted([[/^6\/6 Delivery/, 'github'], [/git author/, 'cancel']]);
+  assert.equal(await runWizard(wizardInput({ gitAuthorSet: false }), cancelled.ui), undefined);
+  const missing = scripted([[/^6\/6 Delivery/, 'github']]);
+  assert.equal((await runWizard(wizardInput({ githubProblems: () => ['an "origin" remote'] }), missing.ui))?.delivery, 'github');
+  assert.match(missing.notes.join('\n'), /an "origin" remote/);
+});
+
+test('wizard: changing one answer returns to the review', async () => {
+  const { ui, asked } = scripted([[/^Review/, 'change'], [/Which answer/, 'delivery'], [/^6\/6 Base branch/, 'auto'], [/^6\/6 Base branch/, 'dev']]);
+  const answers = await runWizard(wizardInput({ flags: { delivery: 'local' } }), ui);
+  assert.equal(answers?.baseBranch, 'dev');
+  const after = asked.slice(asked.findIndex((a) => /Which answer/.test(a.message)) + 1).map((a) => a.message);
+  assert.equal(after.length, 3);
+  assert.match(after[0], /^6\/6 Delivery/);
+  assert.match(after[2], /^Review/);
+});
+
+test('wizard: cancelling any question returns nothing', async () => {
+  const all = scripted([[/^3\/6 Models/, 'pick'], [/^5\/6 Project commands/, 'edit']]);
+  await runWizard(wizardInput(), all.ui);
+  assert.ok(all.asked.length >= 15);
+  for (let i = 1; i <= all.asked.length; i++) {
+    const at = scripted([[/^3\/6 Models/, 'pick'], [/^5\/6 Project commands/, 'edit']], i);
+    assert.equal(await runWizard(wizardInput(), at.ui), undefined, `question ${i}`);
+  }
+  assert.equal(await runWizard(wizardInput(), scripted([[/^Review/, 'cancel']]).ui), undefined);
 });

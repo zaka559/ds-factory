@@ -72,3 +72,15 @@ export interface SetupAnswers {
   /** "auto" or a branch name. */
   baseBranch: string;
 }
+
+/** Command line flags that answer a question. */
+export interface SetupFlags {
+  harness?: HarnessName;
+  mode?: HarnessMode;
+  modelFast?: string;
+  modelSmart?: string;
+  modelVision?: string;
+  designTool?: string;
+  delivery?: ProjectConfig['delivery'];
+  base?: string;
+}
