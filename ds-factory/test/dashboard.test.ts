@@ -28,7 +28,7 @@ const tokens = (): Record<string, string> => Object.fromEntries([...PAGE.matchAl
 
 test('dashboard page: light surfaces only, and text stays readable on all of them', () => {
   const colors = tokens();
-  const surfaces = Object.entries(colors).filter(([name]) => /^(page|paper|field|line|tint-.+)$/.test(name));
+  const surfaces = Object.entries(colors).filter(([name]) => /^(paper|field|line|tint-.+)$/.test(name));
   assert.ok(surfaces.length >= 9);
   for (const [name, hex] of surfaces) {
     assert.ok(luminance(hex) > 0.7, `--${name} ${hex} is not a light color`);

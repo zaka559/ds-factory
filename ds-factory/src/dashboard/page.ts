@@ -9,7 +9,7 @@ export const PAGE = String.raw`<!doctype html>
 <style>
   :root {
     color-scheme: light;
-    --page: #dfe5ed; --paper: #ffffff; --field: #f5f6f9; --line: #e4e7ed;
+    --paper: #ffffff; --field: #f5f6f9; --line: #e4e7ed;
     --tint-blue: #dbe5ff; --tint-violet: #f0dffb; --tint-orange: #ffebcf; --tint-cyan: #d3f0f7; --tint-red: #ffdfe0; --tint-green: #d8f3e5;
     --blue: #4f7df3; --violet: #b04bdc; --orange: #f0981c; --cyan: #2aa5c6; --red: #e5484d; --green: #45b883;
     --accent: #2b54e6; --ink: #1c2030; --ink-soft: #595f70;
@@ -18,7 +18,7 @@ export const PAGE = String.raw`<!doctype html>
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; min-height: 100vh; padding: 32px; background: var(--page); color: var(--ink); font: 14px/1.5 var(--body); }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--body); }
   button, input, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
   h1, h2, h3, p { margin: 0; }
@@ -27,7 +27,7 @@ export const PAGE = String.raw`<!doctype html>
   svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .app { max-width: 1560px; min-height: calc(100vh - 64px); margin: 0 auto; padding: 24px 28px 32px; border-radius: 18px; background: var(--paper); box-shadow: 0 24px 60px -28px rgb(60 80 120 / .28); }
+  .app { padding: 20px 28px 32px; }
   .top { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; min-height: 36px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
   h1 { font-size: 18px; }
   .status { display: flex; align-items: center; gap: 8px; color: var(--ink-soft); }
@@ -101,7 +101,7 @@ export const PAGE = String.raw`<!doctype html>
   .sheet { width: min(880px, 100vw); max-width: none; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; background: var(--paper); color: inherit; overflow-y: auto; box-shadow: 0 0 60px rgb(60 80 120 / .25); }
   .sheet:focus { outline: none; }
   body:has(.sheet[open]) { overflow: hidden; }
-  .sheet::backdrop { background: var(--page); opacity: .7; }
+  .sheet::backdrop { background: var(--line); opacity: .7; }
   .sheet[open] { animation: enter .2s ease-out; }
   @keyframes enter { from { transform: translateX(32px); opacity: 0; } }
   .sheet-top { position: relative; padding: 24px 76px 20px 28px; border-bottom: 1px solid var(--line); }
@@ -132,8 +132,7 @@ export const PAGE = String.raw`<!doctype html>
   .toast { position: fixed; inset: auto 24px 24px auto; margin: 0; max-width: min(460px, calc(100vw - 48px)); padding: 12px 16px; border: 1px solid var(--line); border-left: 4px solid var(--green); border-radius: 10px; background: var(--paper); color: inherit; box-shadow: 0 16px 40px -12px rgb(60 80 120 / .35); overflow-wrap: anywhere; }
 
   @media (max-width: 760px) {
-    body { padding: 0; }
-    .app { min-height: 100vh; padding: 18px 16px 28px; border-radius: 0; }
+    .app { padding: 18px 16px 28px; }
     .bar { gap: 0 18px; }
     .tools { width: 100%; margin: 0; padding: 12px 0; }
     .search { flex: 1; width: auto; }
