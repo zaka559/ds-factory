@@ -1,0 +1,129 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ensureDir, readJson } from './fs.js';
+import { hashFileMap, sha256File, listFilesRecursive } from './hash.js';
+import type { Role } from './types.js';
+
+export function packageRoot(): string {
+  return path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+}
+
+const ROLE_SKILLS: Record<Role, string[]> = {
+  intake: [],
+  planner: ['ui-ux-pro-max'],
+  designer: ['frontend-design', 'ui-ux-pro-max'],
+  'spec-writer': ['to-spec'],
+  builder: ['frontend-ui-engineering'],
+  'reviewer-code': ['code-review-and-quality'],
+  'reviewer-design': ['web-design-guidelines', 'accessibility'],
+  approver: [],
+};
+
+export function skillsForRole(role: Role, opts: { react?: boolean } = {}): string[] {
+  const names = [...ROLE_SKILLS[role]];
+  if (role === 'builder' && opts.react) names.push('vercel-react-best-practices');
+  return names;
+}
+
+interface SkillLockEntry {
+  repo: string;
+  commit: string;
+  license: string;
+  treeHash: string;
+}
+
+interface SkillsLock {
+  version: number;
+  skills: Record<string, SkillLockEntry>;
+}
+
+function skillsLockPath(root = packageRoot()): string {
+  return path.join(root, 'skills.lock.json');
+}
+
+function computeSkillTreeHash(skillDir: string): string {
+  const files: Record<string, string> = {};
+  for (const rel of listFilesRecursive(skillDir)) {
+    files[rel] = sha256File(path.join(skillDir, rel));
+  }
+  return hashFileMap(files);
+}
+
+function loadSkillsLock(root = packageRoot()): SkillsLock {
+  const file = skillsLockPath(root);
+  if (!fs.existsSync(file)) throw new Error('skills.lock.json is missing from the ds-factory package');
+  return readJson<SkillsLock>(file);
+}
+
+export function verifySkillPins(root = packageRoot()): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  let lock: SkillsLock;
+  try {
+    lock = loadSkillsLock(root);
+  } catch (err) {
+    return { ok: false, errors: [(err as Error).message] };
+  }
+  const required = new Set<string>(Object.values(ROLE_SKILLS).flat());
+  required.add('vercel-react-best-practices');
+  for (const name of required) {
+    const entry = lock.skills[name];
+    const dir = path.join(root, 'skills', name);
+    if (!entry) {
+      errors.push(`skill ${name} is not pinned in skills.lock.json`);
+      continue;
+    }
+    if (!fs.existsSync(path.join(dir, 'SKILL.md'))) {
+      errors.push(`skill ${name} is missing skills/${name}/SKILL.md`);
+      continue;
+    }
+    try {
+      const actual = computeSkillTreeHash(dir);
+      if (actual !== entry.treeHash) errors.push(`skill ${name} hash mismatch (edited or incomplete)`);
+    } catch (err) {
+      errors.push(`skill ${name}: ${(err as Error).message}`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export interface PreparedSkill {
+  name: string;
+  dir: string;
+  text: string;
+}
+
+/** Copy selected skill folders into the job folder and return their SKILL.md text. */
+export function prepareRoleSkills(
+  role: Role,
+  jobDir: string,
+  opts: { react?: boolean; root?: string } = {},
+): PreparedSkill[] {
+  const root = opts.root ?? packageRoot();
+  const out: PreparedSkill[] = [];
+  for (const name of skillsForRole(role, opts)) {
+    const src = path.join(root, 'skills', name);
+    const skillMd = path.join(src, 'SKILL.md');
+    if (!fs.existsSync(skillMd)) throw new Error(`Vendored skill "${name}" is missing from the ds-factory package`);
+    const dest = path.join(jobDir, 'skills', name);
+    ensureDir(dest);
+    fs.cpSync(src, dest, { recursive: true });
+    out.push({ name, dir: dest, text: fs.readFileSync(skillMd, 'utf8') });
+  }
+  return out;
+}
+
+export function detectReact(worktree: string, projectRoot = '.'): boolean {
+  const pkg = path.join(worktree, projectRoot, 'package.json');
+  if (!fs.existsSync(pkg)) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkg, 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+    };
+    return Boolean(parsed.dependencies?.react || parsed.devDependencies?.react || parsed.peerDependencies?.react);
+  } catch {
+    return false;
+  }
+}

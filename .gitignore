@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.factory-*
+/ds-factory/jobs/
+/.worktrees/
+

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "skills": {
+    "frontend-design": {
+      "repo": "anthropics/skills",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "license": "Apache-2.0",
+      "treeHash": "e61e9e96c5cfeffd8d64919688eaebe2e7a4fb0aa121c949124d321a52c6dbc5"
+    },
+    "ui-ux-pro-max": {
+      "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "commit": "c5bf3c9af7498dd38ffc0cf74b3c244208d42ea6",
+      "license": "MIT (SKILL.md + references only; helper scripts/data omitted)",
+      "treeHash": "04c81c11260e5b69f9483087e20684222ab38979d1fb7df0dcd20bad481f5058"
+    },
+    "to-spec": {
+      "repo": "mattpocock/skills",
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "license": "MIT",
+      "treeHash": "37b7da9677debb45b61b6194294e8dd16ae462d15dbc5770be7b5d28d524177b"
+    },
+    "frontend-ui-engineering": {
+      "repo": "addyosmani/agent-skills",
+      "commit": "abeb209c43eb9fff62ab078d48c16d8d11d6257c",
+      "license": "MIT",
+      "treeHash": "6d4f7ba5cfedc545315227f47af3c9af10f45005230dfce49173c2b16ef30675"
+    },
+    "code-review-and-quality": {
+      "repo": "addyosmani/agent-skills",
+      "commit": "abeb209c43eb9fff62ab078d48c16d8d11d6257c",
+      "license": "MIT",
+      "treeHash": "5e8a651ad6e22da343d28e91e13d54b4dfb93617430aac8d72991a361c5c188b"
+    },
+    "accessibility": {
+      "repo": "addyosmani/web-quality-skills",
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+      "license": "MIT",
+      "treeHash": "b0945fe1d0cf59980596a201ad083f3e93ebffcfdb0393be095a885795665356"
+    },
+    "web-design-guidelines": {
+      "repo": "vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "license": "MIT",
+      "treeHash": "1b91cbbbfa59086a38fa617414daa263b71d589512d4e413d5296dee9b1eeacb"
+    },
+    "vercel-react-best-practices": {
+      "repo": "vercel-labs/agent-skills",
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+      "license": "MIT",
+      "treeHash": "86c4a73de54968611193ddd6c15e0862d36f17c92ee7f91850897b4b7e2a8bc1"
+    }
+  }
+}

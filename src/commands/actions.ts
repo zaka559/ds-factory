@@ -1,0 +1,359 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Job, PlanTask, Stage } from '../core/types.js';
+import { jobDir, loadJob, resolveJob, saveJob } from '../core/jobs.js';
+import { ensureDir, writeFileAtomic, writeJsonAtomic } from '../core/fs.js';
+import { removeWorktree, repoRootOf } from '../core/git.js';
+import { withJobLockAsync } from '../core/lock.js';
+import { parsePlan, validateDesignNotes, validateTaskOutput } from '../core/contracts.js';
+import { computeDesignHash, hashTaskDir, sha256File } from '../core/hash.js';
+import { verifyPlanApproval } from '../core/approvals.js';
+import { syncGithubLabels } from '../core/engine.js';
+import {
+  githubReady,
+  postIssueComment,
+  runGh,
+  setIssueLabel,
+  LABEL_FACTORY,
+  LABEL_NEEDS_DESIGN,
+  LABEL_NEEDS_HUMAN,
+  LABEL_NEEDS_INFO,
+} from '../sources/github.js';
+
+interface ActionResult {
+  job: Job;
+  message: string;
+}
+
+function rootOf(cwd: string): string {
+  try {
+    return repoRootOf(cwd);
+  } catch {
+    throw new Error('Not inside a git repository. Run "ds-factory init" first.');
+  }
+}
+
+function requireStage(job: Job, allowed: Stage[], action: string): void {
+  if (!allowed.includes(job.stage)) {
+    throw new Error(`Cannot ${action}: job ${job.id} is at "${job.stage}", expected ${allowed.join(' or ')}.`);
+  }
+}
+
+function nextNumbered(dir: string, prefix: string): { name: string; number: number } {
+  let max = 0;
+  if (fs.existsSync(dir)) {
+    for (const entry of fs.readdirSync(dir)) {
+      const m = entry.match(new RegExp(`^${prefix}-(\\d+)\\.md$`));
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  }
+  const number = max + 1;
+  return { name: `${prefix}-${number}.md`, number };
+}
+
+function finish(repoRoot: string, job: Job, prev: Stage, next: Stage): void {
+  job.stage = next;
+  delete job.error;
+  delete job.reason;
+  delete job.question;
+  delete job.questionAt;
+  delete job.questionMarker;
+  delete job.resumeStage;
+  saveJob(repoRoot, job);
+  syncGithubLabels(repoRoot, job, prev);
+}
+
+function ghComment(repoRoot: string, job: Job, body: string): void {
+  if (job.source === 'github' && job.issue !== undefined && job.deliveryMode === 'github' && githubReady(repoRoot)) {
+    try {
+      postIssueComment(repoRoot, job.issue, body);
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+function tasksOf(dir: string): PlanTask[] {
+  const file = path.join(dir, 'plan.md');
+  if (!fs.existsSync(file)) throw new Error('plan.md is missing');
+  return parsePlan(fs.readFileSync(file, 'utf8'));
+}
+
+interface ApproveOptions {
+  note?: string;
+  approver?: string;
+  now?: () => Date;
+}
+
+/** Approve the plan (plan-review) or the current design task (design-review). */
+export async function approveJob(cwd: string, query: string, opts: ApproveOptions = {}): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['plan-review', 'design-review'], 'approve');
+    const approver = opts.approver ?? 'local-human';
+    const time = (opts.now ?? (() => new Date()))().toISOString();
+    const note = opts.note ?? '';
+
+    if (job.stage === 'plan-review') {
+      const planFile = path.join(dir, 'plan.md');
+      if (!fs.existsSync(planFile)) throw new Error('plan.md is missing');
+      const tasks = tasksOf(dir);
+      const hash = sha256File(planFile);
+      writeJsonAtomic(path.join(dir, 'plan-approval.json'), {
+        kind: 'plan',
+        hash,
+        approver,
+        time,
+        ...(note ? { note } : {}),
+      });
+      job.planHash = hash;
+      job.taskIndex = 0;
+      job.taskApprovals = {};
+      delete job.designHash;
+      const prev = job.stage;
+      finish(repoRoot, job, prev, 'design');
+      ghComment(repoRoot, job, `ds-factory plan approved locally (hash \`${hash.slice(0, 12)}\`, ${tasks.length} design task(s)).`);
+      return {
+        job,
+        message: `Approved plan for ${job.id} (${tasks.length} task(s), hash ${hash.slice(0, 12)}). Next design task T1 is queued. Run "ds-factory run".`,
+      };
+    }
+
+    // design-review
+    const planCheck = verifyPlanApproval(dir, job);
+    if (!planCheck.ok) throw new Error(`Plan approval is invalid: ${planCheck.errors.join('; ')}`);
+    const tasks = planCheck.tasks ?? [];
+    const task = tasks[job.taskIndex];
+    if (!task) throw new Error(`No design task at index ${job.taskIndex}`);
+    const taskDir = path.join(dir, 'design', task.id);
+    const output = validateTaskOutput(taskDir);
+    if (!output.ok) throw new Error(`Design task ${task.id} output is invalid: ${output.errors.join('; ')}`);
+    const notesFile = path.join(taskDir, 'notes.md');
+    const notes = fs.readFileSync(notesFile, 'utf8');
+    const notesCheck = validateDesignNotes(notes);
+    if (!notesCheck.ok) throw new Error(`Design task ${task.id} notes are invalid: ${notesCheck.errors.join('; ')}`);
+
+    const { hash } = hashTaskDir(taskDir);
+    writeJsonAtomic(path.join(taskDir, 'approval.json'), {
+      kind: 'task',
+      task: task.id,
+      hash,
+      approver,
+      time,
+      ...(note ? { note } : {}),
+    });
+    job.taskApprovals[task.id] = hash;
+
+    const remaining = job.taskIndex + 1 < tasks.length;
+    if (remaining) {
+      job.taskIndex += 1;
+      const prev = job.stage;
+      finish(repoRoot, job, prev, 'design');
+      const nextTask = tasks[job.taskIndex];
+      ghComment(repoRoot, job, `ds-factory design task ${task.id} approved locally. Next: ${nextTask.id} — ${nextTask.title}.`);
+      return {
+        job,
+        message: `Approved design task ${task.id} (${task.title}) for ${job.id}. Next design task ${nextTask.id} is queued. Run "ds-factory run".`,
+      };
+    }
+
+    // Last task approval = design sign-off.
+    const designHash = computeDesignHash(job.planHash!, job.taskApprovals);
+    job.designHash = designHash;
+    writeJsonAtomic(path.join(dir, 'design-approval.json'), {
+      kind: 'design',
+      hash: designHash,
+      planHash: job.planHash,
+      tasks: { ...job.taskApprovals },
+      approver,
+      time,
+      ...(note ? { note } : {}),
+    });
+    const prev = job.stage;
+    finish(repoRoot, job, prev, 'spec');
+    ghComment(repoRoot, job, `ds-factory design sign-off complete locally (${tasks.length} task(s), design hash \`${designHash.slice(0, 12)}\`).`);
+    return {
+      job,
+      message: `Approved design task ${task.id}. Design sign-off complete for ${job.id} (design hash ${designHash.slice(0, 12)}). Run "ds-factory run" to write the spec, build, gate, review and deliver.`,
+    };
+  });
+}
+
+/** Request changes on the plan or the current design task. */
+export async function requestChanges(cwd: string, query: string, message: string): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  if (!message.trim()) throw new Error('A change request message is required (-m "...")');
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['plan-review', 'design-review'], 'request changes');
+    if (job.stage === 'plan-review') {
+      const { name } = nextNumbered(dir, 'feedback');
+      writeFileAtomic(path.join(dir, name), `## Summary\n- Human requested changes to the plan\n\n${message.trim()}\n`);
+      const prev = job.stage;
+      delete job.planHash;
+      finish(repoRoot, job, prev, 'plan');
+      return { job, message: `Recorded ${name} for ${job.id}. Planner will revise the plan on the next "ds-factory run".` };
+    }
+    const tasks = tasksOf(dir);
+    const task = tasks[job.taskIndex];
+    if (!task) throw new Error(`No design task at index ${job.taskIndex}`);
+    const taskDir = path.join(dir, 'design', task.id);
+    ensureDir(taskDir);
+    const { name } = nextNumbered(taskDir, 'feedback');
+    writeFileAtomic(path.join(taskDir, name), `## Summary\n- Human requested changes to design task ${task.id}\n\n${message.trim()}\n`);
+    const prev = job.stage;
+    finish(repoRoot, job, prev, 'design');
+    return {
+      job,
+      message: `Recorded ${name} for design task ${task.id} in ${job.id}. The designer will revise this task on the next "ds-factory run".`,
+    };
+  });
+}
+
+/** Human feedback on a needs-human job: back to build with a fresh round budget. */
+export async function feedbackJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  if (!message.trim()) throw new Error('A feedback message is required (-m "...")');
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['needs-human'], 'send feedback');
+    const { name } = nextNumbered(dir, 'feedback');
+    writeFileAtomic(path.join(dir, name), `## Summary\n- Human feedback on needs-human job (fresh round budget)\n\n${message.trim()}\n`);
+    job.feedbackCount += 1;
+    // Archive old round artifacts so the fresh round 1 never reads stale gate
+    // reports or review verdicts from the previous round budget.
+    if (fs.existsSync(dir)) {
+      const oldRounds = fs.readdirSync(dir).filter((entry) => /^round-\d+$/.test(entry));
+      if (oldRounds.length > 0) {
+        const archiveDir = path.join(dir, 'archive', `feedback-${job.feedbackCount}`);
+        ensureDir(archiveDir);
+        for (const entry of oldRounds) {
+          fs.renameSync(path.join(dir, entry), path.join(archiveDir, entry));
+        }
+      }
+    }
+    job.round = 1;
+    const prev = job.stage;
+    finish(repoRoot, job, prev, 'build');
+    ghComment(repoRoot, job, `ds-factory received human feedback; rebuilding from round 1.`);
+    return {
+      job,
+      message: `Feedback saved as ${name}. Job ${job.id} returns to build with a fresh round budget (round 1). Run "ds-factory run".`,
+    };
+  });
+}
+
+/** Retry an agent/infra failure or resume delivery without spending a round. */
+export async function retryJob(cwd: string, query: string): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['needs-human'], 'retry');
+    if (!job.resumeStage) {
+      throw new Error(
+        `Job ${job.id} has no resumable stage (reason: ${job.reason ?? 'unknown'}). Use "ds-factory feedback ${job.id} -m \\"...\\"" or "ds-factory redesign ${job.id} -m \\"...\\"" instead.`,
+      );
+    }
+    const stage = job.resumeStage;
+    const prev = job.stage;
+    finish(repoRoot, job, prev, stage);
+    ghComment(repoRoot, job, `ds-factory human retry requested; resuming at "${stage}" without spending a round.`);
+    return { job, message: `Job ${job.id} resumes at "${stage}" without spending a round. Run "ds-factory run".` };
+  });
+}
+
+/** Archive design, spec and plan; clear approvals and rounds; return to plan. */
+export async function redesignJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  if (!message.trim()) throw new Error('A redesign note is required (-m "...")');
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['needs-human'], 'redesign');
+    const n = job.redesignCount + 1;
+    const archiveDir = path.join(dir, 'archive', String(n));
+    ensureDir(archiveDir);
+    for (const entry of ['design', 'spec.md', 'plan.md', 'plan-approval.json', 'design-approval.json', 'decision.md']) {
+      const src = path.join(dir, entry);
+      if (fs.existsSync(src)) fs.renameSync(src, path.join(archiveDir, entry));
+    }
+    writeFileAtomic(
+      path.join(dir, `redesign-${n}.md`),
+      `## Summary\n- Human requested a redesign; previous design, spec and plan archived under archive/${n}/\n- All plan and task approvals cleared; rounds reset\n\n${message.trim()}\n`,
+    );
+    job.redesignCount = n;
+    delete job.planHash;
+    delete job.designHash;
+    job.taskApprovals = {};
+    job.taskIndex = 0;
+    job.round = 1;
+    const prev = job.stage;
+    finish(repoRoot, job, prev, 'plan');
+    ghComment(repoRoot, job, `ds-factory human requested a redesign. Approvals were cleared and the job returns to planning.`);
+    return {
+      job,
+      message: `Archived previous design, spec and plan under archive/${n}/. Approvals cleared; job ${job.id} returns to plan (fresh plan and all design approvals required). Run "ds-factory run".`,
+    };
+  });
+}
+
+/** Reject a waiting job: close PR, delete branch + worktree, keep the job folder. */
+export async function rejectJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  if (!message.trim()) throw new Error('A rejection reason is required (-m "...")');
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['plan-review', 'design-review', 'needs-info', 'needs-human'], 'reject');
+    if (job.prNumber && job.deliveryMode === 'github') {
+      runGh(['pr', 'close', String(job.prNumber), '--delete-branch'], repoRoot, { timeoutMs: 60_000 });
+    }
+    removeWorktree(repoRoot, job.worktree, job.branch);
+    const prev = job.stage;
+    job.stage = 'rejected';
+    job.reason = message.trim();
+    delete job.question;
+    delete job.questionAt;
+    delete job.questionMarker;
+    delete job.error;
+    delete job.resumeStage;
+    saveJob(repoRoot, job);
+    syncGithubLabels(repoRoot, job, prev);
+    if (job.source === 'github' && job.issue !== undefined) {
+      setIssueLabel(repoRoot, job.issue, { remove: [LABEL_FACTORY, LABEL_NEEDS_INFO, LABEL_NEEDS_DESIGN, LABEL_NEEDS_HUMAN] });
+    }
+    ghComment(repoRoot, job, `ds-factory job rejected by operator: ${job.reason}`);
+    return { job, message: `Job ${job.id} rejected. PR/branch/worktree cleaned up; job folder kept.` };
+  });
+}
+
+/** Answer a local needs-info question: back to intake, no round spent. */
+export async function replyJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  if (!message.trim()) throw new Error('A reply message is required (-m "...")');
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['needs-info'], 'reply');
+    const { name } = nextNumbered(dir, 'reply');
+    writeFileAtomic(path.join(dir, name), `## Summary\n- Human reply to ds-factory questions\n\n${message.trim()}\n`);
+    delete job.question;
+    delete job.questionAt;
+    delete job.questionMarker;
+    const prev = job.stage;
+    finish(repoRoot, job, prev, 'intake');
+    return { job, message: `Reply saved as ${name}. Job ${job.id} returns to intake. Run "ds-factory run".` };
+  });
+}

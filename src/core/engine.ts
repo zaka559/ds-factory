@@ -1,0 +1,705 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import type { IntakeResult, Job, PlanTask, Stage } from './types.js';
+import { RUNNABLE_STAGES, WAITING_STAGES, TERMINAL_STAGES } from './types.js';
+import { loadConfig } from './config.js';
+import { jobDir, listJobs, loadJob, resolveJob, saveJob } from './jobs.js';
+import { writeFileAtomic } from './fs.js';
+import { createWorktree, isGitRepo, repoRootOf } from './git.js';
+import { hasSummary, parseDecision, parseIntake, parsePlan, parseVerdict, validateDesignNotes, validateTaskOutput } from './contracts.js';
+import { verifyDesignApprovals } from './approvals.js';
+import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
+import { runGate, type GateDeps } from '../quality/gate.js';
+import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
+import { acquireRunLock, withJobLockAsync } from './lock.js';
+import {
+  githubReady,
+  discoverGithubJobs,
+  pollNeedsInfo,
+  postIssueComment,
+  setIssueLabel,
+  LABEL_FACTORY,
+  LABEL_NEEDS_INFO,
+  LABEL_NEEDS_DESIGN,
+  LABEL_NEEDS_HUMAN,
+} from '../sources/github.js';
+
+interface EngineDeps extends RuntimeDeps {
+  browserRunner?: GateDeps['browserRunner'];
+  gateDeps?: Omit<GateDeps, 'browserRunner'>;
+}
+
+function gateDepsOf(deps: EngineDeps): GateDeps {
+  return { ...(deps.gateDeps ?? {}), ...(deps.browserRunner ? { browserRunner: deps.browserRunner } : {}) };
+}
+
+/** Keep GitHub labels in sync with the job stage (best effort, never throws). */
+export function syncGithubLabels(repoRoot: string, job: Job, prevStage: Stage | undefined): void {
+  if (job.source !== 'github' || job.issue === undefined || job.deliveryMode !== 'github') return;
+  const add: string[] = [];
+  const remove: string[] = [];
+  const has = (s: Stage | undefined, name: string): boolean => s === name;
+  const designStage = (s: Stage | undefined): boolean => s === 'plan-review' || s === 'design-review';
+  if (has(job.stage, 'needs-info') && prevStage !== 'needs-info') add.push(LABEL_NEEDS_INFO);
+  if (prevStage === 'needs-info' && job.stage !== 'needs-info') remove.push(LABEL_NEEDS_INFO);
+  if (designStage(job.stage) && !designStage(prevStage)) add.push(LABEL_NEEDS_DESIGN);
+  if (designStage(prevStage) && !designStage(job.stage)) remove.push(LABEL_NEEDS_DESIGN);
+  if (has(job.stage, 'needs-human') && prevStage !== 'needs-human') add.push(LABEL_NEEDS_HUMAN);
+  if (prevStage === 'needs-human' && job.stage !== 'needs-human') remove.push(LABEL_NEEDS_HUMAN);
+  if (add.length === 0 && remove.length === 0) return;
+  try {
+    setIssueLabel(repoRoot, job.issue, { add, remove });
+  } catch {
+    /* best effort */
+  }
+}
+
+function ghComment(repoRoot: string, job: Job, body: string): void {
+  if (job.source !== 'github' || job.issue === undefined || job.deliveryMode !== 'github') return;
+  try {
+    postIssueComment(repoRoot, job.issue, body);
+  } catch {
+    /* best effort */
+  }
+}
+
+function transition(repoRoot: string, job: Job, stage: Stage): void {
+  const prev = job.stage;
+  job.stage = stage;
+  delete job.error;
+  delete job.resumeStage;
+  // A rejection keeps its reason, and needs-info keeps its question fields.
+  if (stage !== 'rejected') delete job.reason;
+  if (stage !== 'needs-info') {
+    delete job.question;
+    delete job.questionAt;
+    delete job.questionMarker;
+  }
+  saveJob(repoRoot, job);
+  syncGithubLabels(repoRoot, job, prev);
+}
+
+interface EscalateOpts {
+  resumeStage?: Stage;
+  error?: string;
+  question?: string;
+}
+
+function escalate(repoRoot: string, job: Job, reason: string, opts: EscalateOpts = {}): void {
+  const prev = job.stage;
+  job.stage = 'needs-human';
+  job.reason = reason;
+  if (opts.error !== undefined) job.error = opts.error;
+  else delete job.error;
+  if (opts.question !== undefined) job.question = opts.question;
+  else delete job.question;
+  if (opts.resumeStage) job.resumeStage = opts.resumeStage;
+  else delete job.resumeStage;
+  saveJob(repoRoot, job);
+  syncGithubLabels(repoRoot, job, prev);
+  const lines = [`ds-factory needs a human: \`${reason}\`.`];
+  if (opts.question) lines.push('', `QUESTION: ${opts.question}`);
+  else if (opts.error) lines.push('', opts.error.slice(0, 1500));
+  ghComment(repoRoot, job, lines.join('\n'));
+}
+
+interface SingleResult<T> {
+  ok: boolean;
+  value?: T;
+  violation?: string;
+  error?: string;
+}
+
+async function runSingleWithValidation<T>(
+  repoRoot: string,
+  job: Job,
+  spec: RoleSpec,
+  deps: EngineDeps,
+  validate: () => T,
+  log: (line: string) => void,
+): Promise<SingleResult<T>> {
+  let lastError = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) log(`[${job.id}] retrying ${spec.role} once after failure: ${lastError.split('\n')[0]}`);
+    const batch = await runAgentSpecs(repoRoot, job, [spec], deps);
+    if (batch.violation) return { ok: false, violation: batch.violation, error: batch.violation };
+    const outcome = batch.outcomes[0];
+    if (!outcome || !outcome.ok) {
+      lastError = outcome?.error ?? `${spec.role} produced no output`;
+      continue;
+    }
+    if (outcome.sessionId) {
+      spec.sessionId = outcome.sessionId;
+      if (spec.role === 'builder') job.builderSessionId = outcome.sessionId;
+    }
+    try {
+      const value = validate();
+      return { ok: true, value };
+    } catch (err) {
+      lastError = (err as Error).message;
+    }
+  }
+  return { ok: false, error: lastError || `${spec.role} failed` };
+}
+
+function worktreeAbs(repoRoot: string, job: Job): string {
+  return path.resolve(repoRoot, job.worktree);
+}
+
+function planTasksOf(jobDirAbs: string): PlanTask[] {
+  return parsePlan(fs.readFileSync(path.join(jobDirAbs, 'plan.md'), 'utf8'));
+}
+
+async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const res = await runSingleWithValidation<IntakeResult>(
+    repoRoot,
+    job,
+    { role: 'intake', allowed: ['intake.md'] },
+    deps,
+    () => {
+      const md = fs.readFileSync(path.join(dir, 'intake.md'), 'utf8');
+      if (!hasSummary(md)) throw new Error('intake.md must contain a "## Summary" heading');
+      return parseIntake(md);
+    },
+    log,
+  );
+  if (!res.ok || !res.value) {
+    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'intake' });
+    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'intake' });
+  }
+  const intake = res.value;
+  if (intake.decision === 'ACCEPT') {
+    const wt = worktreeAbs(repoRoot, job);
+    if (!fs.existsSync(wt)) {
+      try {
+        createWorktree({ repoRoot, worktreeRel: job.worktree, branch: job.branch, baseSha: job.baseSha });
+      } catch (err) {
+        return escalate(repoRoot, job, 'worktree-create-failed', { error: (err as Error).message, resumeStage: 'intake' });
+      }
+    }
+    job.risk = intake.risk;
+    job.surfaces = intake.surfaces;
+    job.scope = intake.scope;
+    job.designKind = intake.design_kind;
+    transition(repoRoot, job, 'plan');
+    ghComment(
+      repoRoot,
+      job,
+      [
+        'ds-factory intake: **ACCEPT**',
+        '',
+        `- Risk: ${intake.risk}`,
+        `- Surfaces: ${intake.surfaces.join(', ') || 'none'}`,
+        `- Design kind: ${intake.design_kind}`,
+        `- Scope: ${intake.scope || '(not stated)'}`,
+        '',
+        'Design plan is being prepared. A human must approve the plan and each design task locally before code is written.',
+      ].join('\n'),
+    );
+    return;
+  }
+  if (intake.decision === 'NEEDS-INFO') {
+    const questions = intake.questions ?? [];
+    job.question = questions.join('\n');
+    job.questionAt = new Date().toISOString();
+    job.questionMarker = `<!-- ds-factory:question:${job.id}:${randomBytes(6).toString('hex')} -->`;
+    transition(repoRoot, job, 'needs-info');
+    ghComment(
+      repoRoot,
+      job,
+      [
+        'ds-factory intake needs more information before planning:',
+        '',
+        ...questions.map((q, i) => `${i + 1}. ${q}`),
+        '',
+        'Reply on this issue (issue author or repository operator) to continue.',
+        '',
+        job.questionMarker,
+      ].join('\n'),
+    );
+    return;
+  }
+  // REJECT
+  job.reason = intake.reason ?? 'Rejected at intake';
+  delete job.question;
+  delete job.questionAt;
+  delete job.questionMarker;
+  transition(repoRoot, job, 'rejected');
+  ghComment(repoRoot, job, `ds-factory intake: **REJECT**\n\n${job.reason}`);
+  if (job.source === 'github' && job.issue !== undefined) {
+    try {
+      setIssueLabel(repoRoot, job.issue, { remove: [LABEL_FACTORY, LABEL_NEEDS_INFO] });
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const res = await runSingleWithValidation<PlanTask[]>(
+    repoRoot,
+    job,
+    { role: 'planner', allowed: ['plan.md'] },
+    deps,
+    () => {
+      const md = fs.readFileSync(path.join(dir, 'plan.md'), 'utf8');
+      if (!hasSummary(md)) throw new Error('plan.md must contain a "## Summary" heading');
+      return parsePlan(md);
+    },
+    log,
+  );
+  if (!res.ok || !res.value) {
+    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'plan' });
+    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'plan' });
+  }
+  const tasks = res.value;
+  transition(repoRoot, job, 'plan-review');
+  ghComment(
+    repoRoot,
+    job,
+    [
+      'ds-factory plan is ready for human approval.',
+      '',
+      ...tasks.map((t) => `- **${t.id}** ${t.title}`),
+      '',
+      `Approve locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``,
+    ].join('\n'),
+  );
+}
+
+async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  let tasks: PlanTask[];
+  try {
+    tasks = planTasksOf(dir);
+  } catch (err) {
+    return escalate(repoRoot, job, 'plan-invalid', { error: (err as Error).message });
+  }
+  const task = tasks[job.taskIndex];
+  if (!task) {
+    return escalate(repoRoot, job, 'plan-invalid', { error: `taskIndex ${job.taskIndex} is outside the plan (${tasks.length} tasks)` });
+  }
+  const taskDir = path.join(dir, 'design', task.id);
+  const res = await runSingleWithValidation<true>(
+    repoRoot,
+    job,
+    {
+      role: 'designer',
+      allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`],
+      task,
+      tasks,
+    },
+    deps,
+    () => {
+      const check = validateTaskOutput(taskDir);
+      if (!check.ok) throw new Error(`Design task ${task.id} output is invalid: ${check.errors.join('; ')}`);
+      const notes = fs.readFileSync(path.join(taskDir, 'notes.md'), 'utf8');
+      const notesCheck = validateDesignNotes(notes);
+      if (!notesCheck.ok) throw new Error(`Design task ${task.id} notes are invalid: ${notesCheck.errors.join('; ')}`);
+      return true;
+    },
+    log,
+  );
+  if (!res.ok) {
+    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'design' });
+    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'design' });
+  }
+  transition(repoRoot, job, 'design-review');
+  ghComment(
+    repoRoot,
+    job,
+    [
+      `ds-factory design task **${task.id} — ${task.title}** is ready for human approval.`,
+      '',
+      `Notes: \`ds-factory/jobs/${job.id}/design/${task.id}/notes.md\`; previews in \`ds-factory/jobs/${job.id}/design/${task.id}/previews/\`.`,
+      '',
+      `Approve locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``,
+    ].join('\n'),
+  );
+}
+
+async function handleSpec(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const approvals = verifyDesignApprovals(dir, job);
+  if (!approvals.ok) {
+    return escalate(repoRoot, job, 'approval-invalid', { error: `Approval hashes are invalid: ${approvals.errors.join('; ')}` });
+  }
+  const expectedHash = job.designHash!;
+  const res = await runSingleWithValidation<true>(
+    repoRoot,
+    job,
+    { role: 'spec-writer', allowed: ['spec.md'], tasks: approvals.tasks },
+    deps,
+    () => {
+      const md = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
+      if (!hasSummary(md)) throw new Error('spec.md must contain a "## Summary" heading');
+      if (!md.includes(`Design hash: ${expectedHash}`)) {
+        throw new Error(`spec.md must contain the exact line "Design hash: ${expectedHash}"`);
+      }
+      return true;
+    },
+    log,
+  );
+  if (!res.ok) {
+    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'spec' });
+    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'spec' });
+  }
+  job.round = 1;
+  transition(repoRoot, job, 'build');
+}
+
+async function handleBuild(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const approvals = verifyDesignApprovals(dir, job);
+  if (!approvals.ok) {
+    return escalate(repoRoot, job, 'approval-invalid', { error: `Approval hashes are invalid: ${approvals.errors.join('; ')}` });
+  }
+  const res = await runSingleWithValidation<true>(
+    repoRoot,
+    job,
+    {
+      role: 'builder',
+      allowed: ['build.md'],
+      tasks: approvals.tasks,
+      ...(job.builderSessionId ? { sessionId: job.builderSessionId } : {}),
+    },
+    deps,
+    () => {
+      const md = fs.readFileSync(path.join(dir, 'build.md'), 'utf8');
+      if (!hasSummary(md)) throw new Error('build.md must contain a "## Summary" heading');
+      return true;
+    },
+    log,
+  );
+  if (!res.ok) {
+    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'build' });
+    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'build' });
+  }
+  transition(repoRoot, job, 'gate');
+}
+
+async function handleGate(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  if (job.deliveryMode === 'github') {
+    const draft = ensureDraftPr(repoRoot, job);
+    saveJob(repoRoot, job);
+    if (!draft.ok) {
+      return escalate(repoRoot, job, draft.reason ?? 'github-pr-failed', {
+        error: draft.error ?? 'Could not create draft PR',
+        resumeStage: 'gate',
+      });
+    }
+  }
+  const dir = jobDir(repoRoot, job.id);
+  const report = await runGate({ repoRoot, job, jobDir: dir, deps: gateDepsOf(deps) });
+  log(`[${job.id}] gate round ${job.round}: ${report.ok ? 'PASS' : `FAIL (${report.reasons.length} problem(s))`}`);
+  if (report.approvalInvalid) {
+    return escalate(repoRoot, job, 'approval-invalid', { error: report.reasons.join('; ') });
+  }
+  if (report.ok) {
+    transition(repoRoot, job, 'review');
+    return;
+  }
+  const maxRounds = job.config.max_rounds;
+  if (job.round >= maxRounds) {
+    return escalate(repoRoot, job, 'max-rounds', {
+      error: `Gate failed in the final round (${job.round}/${maxRounds}): ${report.reasons.slice(0, 5).join('; ')}`,
+    });
+  }
+  job.round += 1;
+  transition(repoRoot, job, 'build');
+}
+
+interface ReviewerDef {
+  key: 'code' | 'design';
+  role: 'reviewer-code' | 'reviewer-design';
+  rel: string;
+}
+
+async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const round = job.round;
+  const tasks = planTasksOf(dir);
+  const reviewers: ReviewerDef[] = [{ key: 'code', role: 'reviewer-code', rel: `round-${round}/review-code.md` }];
+  if ((job.surfaces ?? []).includes('ui')) {
+    reviewers.push({ key: 'design', role: 'reviewer-design', rel: `round-${round}/review-design.md` });
+  }
+
+  const readVerdict = (rel: string): 'PASS' | 'CHANGES' | undefined => {
+    const file = path.join(dir, rel);
+    if (!fs.existsSync(file)) return undefined;
+    try {
+      const md = fs.readFileSync(file, 'utf8');
+      if (!hasSummary(md)) return undefined;
+      return parseVerdict(md);
+    } catch {
+      return undefined;
+    }
+  };
+
+  let pending = reviewers.filter((r) => readVerdict(r.rel) === undefined);
+  const failures: Record<string, string> = {};
+
+  for (let attempt = 0; attempt < 2 && pending.length > 0; attempt++) {
+    if (attempt > 0) log(`[${job.id}] retrying ${pending.map((r) => r.role).join(', ')}`);
+    const specs: RoleSpec[] = pending.map((r) => ({
+      role: r.role,
+      allowed: [r.rel],
+      tasks,
+      round,
+    }));
+    const batch = await runAgentSpecs(repoRoot, job, specs, deps);
+    if (batch.violation) {
+      return escalate(repoRoot, job, 'agent-violation', { error: batch.violation, resumeStage: 'review' });
+    }
+    const stillPending: ReviewerDef[] = [];
+    for (let i = 0; i < pending.length; i++) {
+      const def = pending[i];
+      const outcome = batch.outcomes[i];
+      const verdict = readVerdict(def.rel);
+      if (outcome?.ok && verdict) {
+        delete failures[def.key];
+        continue;
+      }
+      failures[def.key] = !outcome?.ok
+        ? outcome?.error ?? `${def.role} failed`
+        : `${def.rel} is invalid (needs "## Summary" and a "VERDICT: PASS|CHANGES" line)`;
+      stillPending.push(def);
+    }
+    pending = stillPending;
+  }
+
+  if (pending.length > 0) {
+    return escalate(repoRoot, job, 'agent-error', {
+      error: pending.map((r) => `${r.role}: ${failures[r.key] ?? 'failed'}`).join('\n'),
+      resumeStage: 'review',
+    });
+  }
+
+  const verdicts = reviewers.map((r) => ({ ...r, verdict: readVerdict(r.rel)! }));
+  const changed = verdicts.filter((v) => v.verdict === 'CHANGES');
+  log(`[${job.id}] review round ${round}: ${verdicts.map((v) => `${v.role}=${v.verdict}`).join(', ')}`);
+  if (changed.length === 0) {
+    transition(repoRoot, job, 'approve');
+    return;
+  }
+  const maxRounds = job.config.max_rounds;
+  if (round >= maxRounds) {
+    return escalate(repoRoot, job, 'max-rounds', {
+      error: `Review requested changes in the final round (${round}/${maxRounds}): ${changed.map((v) => `${v.role} in ${v.rel}`).join(', ')}`,
+    });
+  }
+  job.round = round + 1;
+  transition(repoRoot, job, 'build');
+}
+
+async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const res = await runSingleWithValidation<{ decision: 'APPROVE' | 'ESCALATE'; question?: string }>(
+    repoRoot,
+    job,
+    { role: 'approver', allowed: ['decision.md'] },
+    deps,
+    () => {
+      const md = fs.readFileSync(path.join(dir, 'decision.md'), 'utf8');
+      if (!hasSummary(md)) throw new Error('decision.md must contain a "## Summary" heading');
+      return parseDecision(md);
+    },
+    log,
+  );
+  if (!res.ok || !res.value) {
+    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'approve' });
+    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'approve' });
+  }
+  if (res.value.decision === 'APPROVE') {
+    transition(repoRoot, job, 'delivering');
+    return;
+  }
+  escalate(repoRoot, job, 'approver-escalated', {
+    question: res.value.question ?? 'The approver escalated this job. Review the evidence and provide feedback or redesign.',
+  });
+}
+
+async function handleDelivering(repoRoot: string, job: Job, deps: EngineDeps, _log: (line: string) => void): Promise<void> {
+  const result = await deliverJob(repoRoot, job, { gateDeps: gateDepsOf(deps) });
+  if (result.ok) {
+    transition(repoRoot, job, 'done');
+    ghComment(
+      repoRoot,
+      job,
+      job.prNumber
+        ? `ds-factory job \`${job.id}\` delivered and merged via PR #${job.prNumber}.`
+        : `ds-factory job \`${job.id}\` delivered and merged locally.`,
+    );
+    return;
+  }
+  if (result.reason === 'approval-invalid') {
+    escalate(repoRoot, job, 'approval-invalid', { error: result.error });
+    return;
+  }
+  escalate(repoRoot, job, result.reason ?? 'delivery-failed', {
+    error: result.error,
+    resumeStage: result.resumeStage ?? 'delivering',
+  });
+}
+
+async function runStage(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  switch (job.stage) {
+    case 'intake':
+      return handleIntake(repoRoot, job, deps, log);
+    case 'plan':
+      return handlePlan(repoRoot, job, deps, log);
+    case 'design':
+      return handleDesign(repoRoot, job, deps, log);
+    case 'spec':
+      return handleSpec(repoRoot, job, deps, log);
+    case 'build':
+      return handleBuild(repoRoot, job, deps, log);
+    case 'gate':
+      return handleGate(repoRoot, job, deps, log);
+    case 'review':
+      return handleReview(repoRoot, job, deps, log);
+    case 'approve':
+      return handleApprove(repoRoot, job, deps, log);
+    case 'delivering':
+      return handleDelivering(repoRoot, job, deps, log);
+    default:
+      return;
+  }
+}
+
+/** Advance one job stage by stage until it waits for a human or finishes. */
+async function advanceJob(repoRoot: string, jobId: string, deps: EngineDeps = {}, log: (line: string) => void = () => {}): Promise<Job> {
+  const dir = jobDir(repoRoot, jobId);
+  return withJobLockAsync(
+    dir,
+    async () => {
+      let job = loadJob(repoRoot, jobId);
+      let guard = 0;
+      while (RUNNABLE_STAGES.includes(job.stage)) {
+        if (++guard > 60) throw new Error(`Job ${job.id} did not settle (still ${job.stage})`);
+        const key = `${job.stage}:${job.round}:${job.taskIndex}`;
+        log(`[${job.id}] ${job.stage}${job.stage === 'design' ? ` T${job.taskIndex + 1}` : ''} (round ${job.round})`);
+        await runStage(repoRoot, job, deps, log);
+        job = loadJob(repoRoot, jobId);
+        if (WAITING_STAGES.includes(job.stage) || TERMINAL_STAGES.includes(job.stage)) break;
+        if (`${job.stage}:${job.round}:${job.taskIndex}` === key) {
+          throw new Error(`No state change while handling ${job.stage} for ${job.id}`);
+        }
+      }
+      return job;
+    },
+    60_000,
+  );
+}
+
+interface RunEntry {
+  jobId: string;
+  title: string;
+  stage: Stage;
+  round: number;
+  reason?: string;
+  resumeStage?: Stage;
+}
+
+interface RunFactoryOptions {
+  jobQuery?: string;
+  deps?: EngineDeps;
+  log?: (line: string) => void;
+  discover?: boolean;
+}
+
+interface RunFactoryResult {
+  repoRoot: string;
+  processed: RunEntry[];
+  messages: string[];
+}
+
+function nextNumberedFile(dir: string, prefix: string, ext = '.md'): string {
+  let max = 0;
+  if (fs.existsSync(dir)) {
+    for (const entry of fs.readdirSync(dir)) {
+      const m = entry.match(new RegExp(`^${prefix}-(\\d+)\\${ext}$`));
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  }
+  return path.join(dir, `${prefix}-${max + 1}${ext}`);
+}
+
+/** Advance runnable jobs. Waiting jobs do not block runnable ones. */
+export async function runFactory(cwd: string, opts: RunFactoryOptions = {}): Promise<RunFactoryResult> {
+  if (!isGitRepo(cwd)) throw new Error('Not inside a git repository. Run "ds-factory init" in your project first.');
+  const repoRoot = repoRootOf(cwd);
+  const config = loadConfig(repoRoot);
+  const deps = opts.deps ?? {};
+  const log = opts.log ?? (() => {});
+  const messages: string[] = [];
+  const processed: RunEntry[] = [];
+
+  const lock = acquireRunLock(repoRoot);
+  try {
+    // 1. Discover GitHub issues when configured and no single job was requested.
+    if (opts.discover !== false && !opts.jobQuery && config.delivery !== 'local') {
+      if (githubReady(repoRoot)) {
+        const discovery = discoverGithubJobs(repoRoot, config);
+        for (const err of discovery.errors) messages.push(`GitHub discovery: ${err}`);
+        for (const job of discovery.created) messages.push(`Discovered issue #${job.issue} as job ${job.id}`);
+      } else if (config.delivery === 'github') {
+        messages.push('GitHub discovery skipped: delivery is github but gh auth or origin remote is not ready.');
+      }
+    }
+
+    // 2. Poll trusted replies for GitHub jobs waiting in needs-info.
+    for (const candidate of listJobs(repoRoot)) {
+      if (candidate.stage !== 'needs-info' || candidate.source !== 'github' || !candidate.issue || !candidate.questionMarker) continue;
+      const reply = pollNeedsInfo(repoRoot, candidate);
+      if (!reply) continue;
+      await withJobLockAsync(jobDir(repoRoot, candidate.id), async () => {
+        const job = loadJob(repoRoot, candidate.id);
+        if (job.stage !== 'needs-info') return;
+        const dir = jobDir(repoRoot, job.id);
+        const file = nextNumberedFile(dir, 'reply');
+        writeFileAtomic(file, `## Summary\n- Reply to ds-factory questions on GitHub from ${reply.author}\n\n${reply.body}\n`);
+        const prev = job.stage;
+        delete job.question;
+        delete job.questionAt;
+        delete job.questionMarker;
+        job.stage = 'intake';
+        saveJob(repoRoot, job);
+        syncGithubLabels(repoRoot, job, prev);
+        messages.push(`Job ${job.id}: trusted reply from ${reply.author} on issue #${job.issue} (${path.basename(file)})`);
+      });
+    }
+
+    // 3. Advance runnable jobs in order.
+    let queue: string[];
+    if (opts.jobQuery) {
+      const target = resolveJob(repoRoot, opts.jobQuery);
+      queue = [target.id];
+      if (!RUNNABLE_STAGES.includes(target.stage)) {
+        messages.push(`Job ${target.id} is waiting at "${target.stage}"; nothing to run.`);
+      }
+    } else {
+      queue = listJobs(repoRoot).map((j) => j.id);
+    }
+
+    for (const id of queue) {
+      const before = loadJob(repoRoot, id);
+      if (!RUNNABLE_STAGES.includes(before.stage)) continue;
+      const after = await advanceJob(repoRoot, id, deps, log);
+      processed.push({
+        jobId: after.id,
+        title: after.title,
+        stage: after.stage,
+        round: after.round,
+        ...(after.reason ? { reason: after.reason } : {}),
+        ...(after.resumeStage ? { resumeStage: after.resumeStage } : {}),
+      });
+    }
+    return { repoRoot, processed, messages };
+  } finally {
+    lock.release();
+  }
+}

@@ -1,0 +1,192 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import YAML from 'yaml';
+import type {
+  HarnessConfig,
+  ProjectConfig,
+  ProjectSection,
+  DesignSection,
+  Role,
+  RoleConfig,
+} from './types.js';
+import { ROLES } from './types.js';
+
+export const CONFIG_REL = 'ds-factory/config.yaml';
+export const REFERENCES_REL = 'ds-factory/references';
+export const JOBS_REL = 'ds-factory/jobs';
+export const WORKTREES_REL = '.worktrees';
+
+export function configPath(repoRoot: string): string {
+  return path.join(repoRoot, CONFIG_REL);
+}
+
+function requireObject(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${label} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`${label} must be a non-empty string`);
+  }
+  return value;
+}
+
+function stringArray(value: unknown, label: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) {
+    throw new Error(`${label} must be an array of strings`);
+  }
+  return value as string[];
+}
+
+export function validateConfig(raw: unknown): ProjectConfig {
+  const root = requireObject(raw, 'config');
+
+  const projectRaw = requireObject(root.project, 'project');
+  const project: ProjectSection = {
+    root: typeof projectRaw.root === 'string' && projectRaw.root.trim() ? projectRaw.root : '.',
+    setup: stringArray(projectRaw.setup, 'project.setup'),
+    checks: stringArray(projectRaw.checks, 'project.checks'),
+  };
+  if (projectRaw.dev !== undefined && projectRaw.dev !== null) {
+    const devRaw = requireObject(projectRaw.dev, 'project.dev');
+    project.dev = {
+      command: requireString(devRaw.command, 'project.dev.command'),
+      url: requireString(devRaw.url, 'project.dev.url'),
+    };
+    if (!project.dev.command.includes('{port}')) {
+      throw new Error('project.dev.command must contain {port}');
+    }
+    if (!project.dev.url.includes('{port}')) {
+      throw new Error('project.dev.url must contain {port}');
+    }
+  }
+
+  const designRaw = requireObject(root.design, 'design');
+  const design: DesignSection = {
+    tool: requireString(designRaw.tool, 'design.tool'),
+    notes: requireString(designRaw.notes, 'design.notes'),
+  };
+
+  const baseBranchRaw = root.base_branch ?? 'auto';
+  if (typeof baseBranchRaw !== 'string' || baseBranchRaw.trim() === '') {
+    throw new Error('base_branch must be a non-empty string ("auto" or a branch name)');
+  }
+  const baseBranch = baseBranchRaw.trim();
+
+  const harnessesRaw = requireObject(root.harnesses, 'harnesses');
+  const harnesses: Record<string, HarnessConfig> = {};
+  for (const [name, value] of Object.entries(harnessesRaw)) {
+    const h = requireObject(value, `harnesses.${name}`);
+    const modelsRaw = requireObject(h.models, `harnesses.${name}.models`);
+    const models: Record<string, string> = {};
+    for (const [alias, modelId] of Object.entries(modelsRaw)) {
+      models[alias] = requireString(modelId, `harnesses.${name}.models.${alias}`);
+    }
+    if (Object.keys(models).length === 0) {
+      throw new Error(`harnesses.${name}.models must define at least one model`);
+    }
+    harnesses[name] = {
+      command: requireString(h.command, `harnesses.${name}.command`),
+      models,
+      ...(h.extra_args !== undefined
+        ? { extra_args: stringArray(h.extra_args, `harnesses.${name}.extra_args`) }
+        : {}),
+    };
+  }
+  if (Object.keys(harnesses).length === 0) throw new Error('harnesses must define at least one harness');
+
+  const defaultHarness = requireString(root.default_harness, 'default_harness');
+  if (!harnesses[defaultHarness]) {
+    throw new Error(`default_harness "${defaultHarness}" is not defined in harnesses`);
+  }
+
+  const rolesRaw = root.roles === undefined ? {} : requireObject(root.roles, 'roles');
+  const roles: Partial<Record<Role, RoleConfig>> = {};
+  for (const [name, value] of Object.entries(rolesRaw)) {
+    if (!ROLES.includes(name as Role)) {
+      throw new Error(`unknown role "${name}"`);
+    }
+    const r = requireObject(value, `roles.${name}`);
+    const model = requireString(r.model, `roles.${name}.model`);
+    let harness: string | undefined;
+    if (r.harness !== undefined) {
+      harness = requireString(r.harness, `roles.${name}.harness`);
+      if (!harnesses[harness]) throw new Error(`roles.${name}.harness "${harness}" is not defined`);
+    }
+    const effectiveHarness = harness ?? defaultHarness;
+    if (!(model in harnesses[effectiveHarness].models)) {
+      throw new Error(
+        `roles.${name}.model "${model}" is not a model alias in harness "${effectiveHarness}"`,
+      );
+    }
+    roles[name as Role] = { model, ...(harness ? { harness } : {}) };
+  }
+
+  const delivery = (root.delivery ?? 'auto') as string;
+  if (!['auto', 'github', 'local'].includes(delivery)) {
+    throw new Error('delivery must be auto, github or local');
+  }
+  const mergeMethod = (root.merge_method ?? 'squash') as string;
+  if (!['squash', 'merge', 'rebase'].includes(mergeMethod)) {
+    throw new Error('merge_method must be squash, merge or rebase');
+  }
+  const maxRoundsRaw = root.max_rounds ?? 3;
+  if (typeof maxRoundsRaw !== 'number' || !Number.isInteger(maxRoundsRaw) || maxRoundsRaw < 1) {
+    throw new Error('max_rounds must be a positive integer');
+  }
+
+  return {
+    project,
+    design,
+    base_branch: baseBranch,
+    default_harness: defaultHarness,
+    harnesses,
+    roles,
+    delivery: delivery as ProjectConfig['delivery'],
+    merge_method: mergeMethod as ProjectConfig['merge_method'],
+    max_rounds: maxRoundsRaw,
+  };
+}
+
+export function loadConfig(repoRoot: string): ProjectConfig {
+  const file = configPath(repoRoot);
+  if (!fs.existsSync(file)) {
+    throw new Error(`Missing ${CONFIG_REL}. Run "ds-factory init" first.`);
+  }
+  const text = fs.readFileSync(file, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = YAML.parse(text);
+  } catch (err) {
+    throw new Error(`Invalid YAML in ${CONFIG_REL}: ${(err as Error).message}`);
+  }
+  return validateConfig(parsed);
+}
+
+interface ResolvedRole {
+  harnessName: string;
+  command: string;
+  extraArgs: string[];
+  modelId: string;
+}
+
+export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
+  const roleCfg = config.roles[role] ?? { model: 'smart' };
+  const harnessName = roleCfg.harness ?? config.default_harness;
+  const harness = config.harnesses[harnessName];
+  if (!harness) throw new Error(`harness "${harnessName}" for role ${role} is not configured`);
+  const modelId = harness.models[roleCfg.model];
+  if (!modelId) {
+    throw new Error(`model alias "${roleCfg.model}" for role ${role} not found in harness ${harnessName}`);
+  }
+  return {
+    harnessName,
+    command: harness.command,
+    extraArgs: harness.extra_args ?? [],
+    modelId,
+  };
+}

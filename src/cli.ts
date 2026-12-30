@@ -1,0 +1,433 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { packageRoot } from './core/skills.js';
+import { initProject } from './commands/init.js';
+import { runDoctor } from './commands/doctor.js';
+import { createBriefJob } from './commands/brief.js';
+import { listJobs, loadJob, resolveJob } from './core/jobs.js';
+import { isGitRepo, repoRootOf } from './core/git.js';
+import { parsePlan } from './core/contracts.js';
+import { runFactory } from './core/engine.js';
+import {
+  approveJob,
+  feedbackJob,
+  redesignJob,
+  rejectJob,
+  replyJob,
+  requestChanges,
+  retryJob,
+} from './commands/actions.js';
+import { startDashboard } from './dashboard/server.js';
+import type { Job } from './core/types.js';
+
+interface CliIO {
+  out: (line: string) => void;
+  err: (line: string) => void;
+}
+
+const HELP = `ds-factory — tiny local UI/UX design + front-end changes runtime
+
+Usage:
+  ds-factory init [--new] [--stack vite-react-ts] [--delivery auto|github|local] [--base <branch>]
+  ds-factory doctor
+  ds-factory brief <file> [--title <title>]
+  ds-factory run [job|issue]
+  ds-factory status [job] [--json]
+  ds-factory approve <job> [--note "..."]
+  ds-factory request-changes <job> -m "..."
+  ds-factory feedback <job> -m "..."
+  ds-factory redesign <job> -m "..."
+  ds-factory retry <job>
+  ds-factory reject <job> -m "..."
+  ds-factory reply <job> -m "..."
+  ds-factory dashboard [--port 4317]
+
+Human checkpoints:
+  Approve the plan at plan-review, then approve each design task at design-review.
+  The last task approval is design sign-off. Approvals work only through this CLI
+  or the local dashboard, never through GitHub comments.
+
+Job references:
+  <job> can be a full id (0001-my-feature), a unique id prefix, or a GitHub issue number.
+
+Common flow:
+  ds-factory init --new            # or: ds-factory init   (existing project)
+  # edit ds-factory/config.yaml, add mood-board files to ds-factory/references/
+  ds-factory brief brief.md
+  ds-factory run                   # intake -> plan -> waits at plan-review
+  ds-factory approve 0001          # plan approved -> design T1 is queued
+  ds-factory run                   # designer -> waits at design-review
+  ds-factory approve 0001          # approve each design task; last one = sign-off
+  ds-factory run                   # spec -> build -> gate -> review -> approve -> deliver
+
+Exit codes: 0 success, 1 error or doctor found problems.
+
+Run "ds-factory <command> --help" is not needed; this README-style help lists every flag.
+Full guide: see the package README.md.
+`;
+
+interface ParsedArgs {
+  positionals: string[];
+  flags: Record<string, string | true>;
+}
+
+function parseArgs(args: string[], valueFlags: Set<string>): ParsedArgs {
+  const positionals: string[] = [];
+  const flags: Record<string, string | true> = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith('-') && arg !== '-') {
+      let name = arg;
+      let value: string | undefined;
+      const eq = arg.indexOf('=');
+      if (eq > 0 && arg.startsWith('--')) {
+        name = arg.slice(0, eq);
+        value = arg.slice(eq + 1);
+      }
+      const canonical = aliasFlag(name);
+      if (valueFlags.has(canonical)) {
+        if (value === undefined) {
+          const next = args[i + 1];
+          if (next === undefined || (next.startsWith('-') && next !== '-')) {
+            throw new Error(`Flag ${name} needs a value`);
+          }
+          value = next;
+          i++;
+        }
+        flags[canonical] = value;
+      } else if (value !== undefined) {
+        throw new Error(`Flag ${name} does not take a value`);
+      } else {
+        flags[canonical] = true;
+      }
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, flags };
+}
+
+function aliasFlag(name: string): string {
+  if (name === '-m') return '--message';
+  if (name === '-h') return '--help';
+  if (name === '-v') return '--version';
+  return name;
+}
+
+function packageVersion(): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(packageRoot(), 'package.json'), 'utf8')) as { version?: string };
+    return pkg.version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function requirePositional(parsed: ParsedArgs, index: number, label: string): string {
+  const value = parsed.positionals[index];
+  if (!value) throw new Error(`Missing ${label}. Run "ds-factory --help".`);
+  return value;
+}
+
+function requireMessage(parsed: ParsedArgs): string {
+  const msg = parsed.flags['--message'];
+  if (typeof msg !== 'string' || !msg.trim()) throw new Error('A message is required: -m "..."');
+  return msg;
+}
+
+function repoRootForStatus(cwd: string): string {
+  if (!isGitRepo(cwd)) throw new Error('Not inside a git repository. Run "ds-factory init" first.');
+  return repoRootOf(cwd);
+}
+
+function stageHint(job: Job): string[] {
+  const lines: string[] = [];
+  switch (job.stage) {
+    case 'plan-review':
+      lines.push(`Review plan: ds-factory/jobs/${job.id}/plan.md`);
+      lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
+      break;
+    case 'design-review':
+      lines.push(`Review design for current task ${job.taskIndex + 1}: ds-factory/jobs/${job.id}/design/`);
+      lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
+      break;
+    case 'needs-info':
+      if (job.source === 'local') lines.push(`Next: ds-factory reply ${job.id} -m "..."`);
+      else lines.push(`Waiting for a trusted reply on GitHub issue #${job.issue}.`);
+      break;
+    case 'needs-human':
+      lines.push(`Reason: ${job.reason ?? 'unknown'}`);
+      if (job.question) lines.push(`Question: ${job.question}`);
+      if (job.error) lines.push(`Detail: ${job.error.split('\n').slice(0, 4).join(' | ')}`);
+      if (job.resumeStage) lines.push(`Next: ds-factory retry ${job.id}  (resumes at ${job.resumeStage}, no round spent)`);
+      lines.push(`Or: ds-factory feedback ${job.id} -m "..."  |  ds-factory redesign ${job.id} -m "..."  |  ds-factory reject ${job.id} -m "..."`);
+      break;
+    case 'rejected':
+      lines.push(`Rejected: ${job.reason ?? ''}`);
+      break;
+    case 'done':
+      lines.push(`Delivered.${job.prUrl ? ` PR: ${job.prUrl}` : ''}`);
+      break;
+    default:
+      lines.push(`Run "ds-factory run ${job.id}" to continue.`);
+  }
+  return lines;
+}
+
+function printStatus(job: Job): string[] {
+  const lines: string[] = [];
+  lines.push(`${job.id} — ${job.title}`);
+  lines.push(`  stage: ${job.stage} (round ${job.round})`);
+  lines.push(`  source: ${job.source}${job.issue !== undefined ? ` #${job.issue}` : ''}  delivery: ${job.deliveryMode}`);
+  lines.push(`  branch: ${job.branch}  worktree: ${job.worktree}`);
+  if (job.scope) lines.push(`  scope: ${job.scope}`);
+  if (job.risk) lines.push(`  risk: ${job.risk}  surfaces: ${(job.surfaces ?? []).join(', ') || 'none'}  design_kind: ${job.designKind ?? 'n/a'}`);
+  const approved = Object.keys(job.taskApprovals).sort();
+  if (approved.length || job.stage === 'design-review' || job.stage === 'design') {
+    lines.push(`  design task index: ${job.taskIndex + 1}  approved tasks: ${approved.length ? approved.join(', ') : 'none'}`);
+  }
+  if (job.planHash) lines.push(`  plan hash: ${job.planHash.slice(0, 16)}…`);
+  if (job.designHash) lines.push(`  design hash: ${job.designHash.slice(0, 16)}…`);
+  if (job.prUrl) lines.push(`  PR: ${job.prUrl}`);
+  if (job.question) lines.push(`  question: ${job.question}`);
+  if (job.reason) lines.push(`  reason: ${job.reason}`);
+  if (job.error) lines.push(`  error: ${job.error}`);
+  if (job.resumeStage) lines.push(`  resume stage: ${job.resumeStage}`);
+  if (job.metrics.length) {
+    const seconds = Math.round(job.metrics.reduce((a, m) => a + m.seconds, 0));
+    const cost = job.metrics.reduce((a, m) => a + (m.costUsd ?? 0), 0);
+    lines.push(`  agent calls: ${job.metrics.length}  total time: ${seconds}s${cost > 0 ? `  reported cost: $${cost.toFixed(4)}` : ''}`);
+  }
+  lines.push('  hints:');
+  for (const hint of stageHint(job)) lines.push(`    - ${hint}`);
+  return lines;
+}
+
+function taskProgress(repoRoot: string, job: Job): string {
+  try {
+    const planFile = path.join(repoRoot, 'ds-factory', 'jobs', job.id, 'plan.md');
+    if (!fs.existsSync(planFile)) return '';
+    const tasks = parsePlan(fs.readFileSync(planFile, 'utf8'));
+    return `${Object.keys(job.taskApprovals).length}/${tasks.length} tasks approved`;
+  } catch {
+    return '';
+  }
+}
+
+export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts: { keepDashboard?: boolean } = {}): Promise<number> {
+  const io: CliIO = {
+    out: ioArg.out ?? ((line) => process.stdout.write(`${line}\n`)),
+    err: ioArg.err ?? ((line) => process.stderr.write(`${line}\n`)),
+  };
+  const args = argv.filter((a) => a !== '--');
+  if (args.length === 0 || args[0] === '--help' || args[0] === '-h' || args[0] === 'help') {
+    io.out(HELP);
+    return 0;
+  }
+  if (args[0] === '--version' || args[0] === '-v') {
+    io.out(packageVersion());
+    return 0;
+  }
+  const command = args[0];
+  const rest = args.slice(1);
+
+  try {
+    switch (command) {
+      case 'init': {
+        const parsed = parseArgs(rest, new Set(['--stack', '--delivery', '--base']));
+        if (parsed.flags['--help'] === true) {
+          io.out('Usage: ds-factory init [--new] [--stack vite-react-ts] [--delivery auto|github|local] [--base <branch>]');
+          return 0;
+        }
+        const delivery = parsed.flags['--delivery'];
+        if (typeof delivery === 'string' && !['auto', 'github', 'local'].includes(delivery)) {
+          throw new Error('--delivery must be auto, github or local');
+        }
+        const base = parsed.flags['--base'];
+        const result = initProject(process.cwd(), {
+          new: parsed.flags['--new'] === true,
+          ...(typeof parsed.flags['--stack'] === 'string' ? { stack: parsed.flags['--stack'] } : {}),
+          ...(typeof delivery === 'string' ? { delivery: delivery as 'auto' | 'github' | 'local' } : {}),
+          ...(typeof base === 'string' ? { base } : {}),
+        });
+        io.out(`ds-factory initialized in ${result.repoRoot}`);
+        io.out(`  config: ${result.configCreated ? 'created ds-factory/config.yaml' : 'ds-factory/config.yaml kept'}`);
+        io.out(`  references: ${result.referencesCreated ? 'created ds-factory/references/README.md' : 'ds-factory/references/README.md kept'}`);
+        io.out(`  .gitignore: ${result.gitignoreUpdated.length ? `added ${result.gitignoreUpdated.join(', ')}` : 'already up to date'}`);
+        io.out(`  git: ${result.committed ? 'initial commit created' : 'no commit created'}`);
+        if (result.labels) io.out('  GitHub labels: ready');
+        for (const note of result.notes) io.out(`  - ${note}`);
+        if (result.configCreated) io.out('Next: edit ds-factory/config.yaml (model ids!), run "ds-factory doctor", and add mood-board files to ds-factory/references/.');
+        return 0;
+      }
+      case 'doctor': {
+        const report = runDoctor(process.cwd());
+        for (const c of report.checks) io.out(`[${c.status.toUpperCase().padEnd(5)}] ${c.name}: ${c.detail}`);
+        io.out(report.ok ? 'Doctor: OK' : 'Doctor: problems found');
+        return report.ok ? 0 : 1;
+      }
+      case 'brief': {
+        const parsed = parseArgs(rest, new Set(['--title']));
+        const file = requirePositional(parsed, 0, 'brief file');
+        const title = parsed.flags['--title'];
+        const job = createBriefJob(process.cwd(), file, typeof title === 'string' ? title : undefined);
+        io.out(`Created job ${job.id} — ${job.title} (delivery: ${job.deliveryMode})`);
+        io.out(`Next: ds-factory run ${job.id}`);
+        return 0;
+      }
+      case 'run': {
+        const parsed = parseArgs(rest, new Set());
+        const query = parsed.positionals[0];
+        const result = await runFactory(process.cwd(), {
+          ...(query ? { jobQuery: query } : {}),
+          log: (line) => io.out(line),
+        });
+        for (const m of result.messages) io.out(m);
+        if (result.processed.length === 0) {
+          io.out('Nothing runnable.');
+          return 0;
+        }
+        for (const entry of result.processed) {
+          const job = loadJob(result.repoRoot, entry.jobId);
+          io.out('');
+          for (const line of printStatus(job)) io.out(line);
+        }
+        return 0;
+      }
+      case 'status': {
+        const parsed = parseArgs(rest, new Set());
+        const root = repoRootForStatus(process.cwd());
+        const json = parsed.flags['--json'] === true;
+        const query = parsed.positionals[0];
+        if (query) {
+          const job = resolveJob(root, query);
+          if (json) io.out(JSON.stringify(job, null, 2));
+          else for (const line of printStatus(job)) io.out(line);
+          return 0;
+        }
+        const jobs = listJobs(root);
+        if (json) {
+          io.out(JSON.stringify(jobs, null, 2));
+          return 0;
+        }
+        if (jobs.length === 0) {
+          io.out('No jobs. Create one with "ds-factory brief <file>".');
+          return 0;
+        }
+        for (const job of jobs) {
+          const progress = taskProgress(root, job);
+          io.out(
+            `${job.id}  [${job.stage}]  round ${job.round}${progress ? `  ${progress}` : ''}  ${job.title}${job.reason ? `  (${job.reason})` : ''}`,
+          );
+        }
+        return 0;
+      }
+      case 'approve': {
+        const parsed = parseArgs(rest, new Set(['--note', '--approver']));
+        const query = requirePositional(parsed, 0, 'job id');
+        const note = parsed.flags['--note'];
+        const approver = parsed.flags['--approver'];
+        const res = await approveJob(process.cwd(), query, {
+          ...(typeof note === 'string' ? { note } : {}),
+          ...(typeof approver === 'string' ? { approver } : {}),
+        });
+        io.out(res.message);
+        return 0;
+      }
+      case 'request-changes': {
+        const parsed = parseArgs(rest, new Set(['--message']));
+        const query = requirePositional(parsed, 0, 'job id');
+        const res = await requestChanges(process.cwd(), query, requireMessage(parsed));
+        io.out(res.message);
+        return 0;
+      }
+      case 'feedback': {
+        const parsed = parseArgs(rest, new Set(['--message']));
+        const query = requirePositional(parsed, 0, 'job id');
+        const res = await feedbackJob(process.cwd(), query, requireMessage(parsed));
+        io.out(res.message);
+        return 0;
+      }
+      case 'redesign': {
+        const parsed = parseArgs(rest, new Set(['--message']));
+        const query = requirePositional(parsed, 0, 'job id');
+        const res = await redesignJob(process.cwd(), query, requireMessage(parsed));
+        io.out(res.message);
+        return 0;
+      }
+      case 'retry': {
+        const parsed = parseArgs(rest, new Set());
+        const query = requirePositional(parsed, 0, 'job id');
+        const res = await retryJob(process.cwd(), query);
+        io.out(res.message);
+        return 0;
+      }
+      case 'reject': {
+        const parsed = parseArgs(rest, new Set(['--message']));
+        const query = requirePositional(parsed, 0, 'job id');
+        const res = await rejectJob(process.cwd(), query, requireMessage(parsed));
+        io.out(res.message);
+        return 0;
+      }
+      case 'reply': {
+        const parsed = parseArgs(rest, new Set(['--message']));
+        const query = requirePositional(parsed, 0, 'job id');
+        const res = await replyJob(process.cwd(), query, requireMessage(parsed));
+        io.out(res.message);
+        return 0;
+      }
+      case 'dashboard': {
+        const parsed = parseArgs(rest, new Set(['--port']));
+        const portRaw = parsed.flags['--port'];
+        const port = typeof portRaw === 'string' ? Number(portRaw) : 4317;
+        if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--port must be an integer between 0 and 65535');
+        const handle = await startDashboard(process.cwd(), port);
+        io.out(`ds-factory dashboard: ${handle.url}`);
+        io.out('Loopback only. Mutations need the session token in this URL. Press Ctrl+C to stop.');
+        if (cliOpts.keepDashboard === false) {
+          await handle.close();
+          return 0;
+        }
+        await new Promise<void>((resolve) => {
+          const stop = (): void => {
+            handle
+              .close()
+              .catch(() => {})
+              .finally(() => resolve());
+          };
+          process.once('SIGINT', stop);
+          process.once('SIGTERM', stop);
+        });
+        return 0;
+      }
+      default:
+        io.err(`Unknown command "${command}". Run "ds-factory --help".`);
+        return 1;
+    }
+  } catch (err) {
+    io.err(`Error: ${(err as Error).message}`);
+    return 1;
+  }
+}
+
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+const thisPath = fileURLToPath(import.meta.url);
+let invokedDirectly = false;
+if (invokedPath !== '') {
+  try {
+    invokedDirectly = fs.realpathSync(invokedPath) === fs.realpathSync(thisPath);
+  } catch {
+    invokedDirectly = invokedPath === thisPath;
+  }
+}
+if (invokedDirectly) {
+  runCli(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

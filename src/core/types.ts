@@ -1,0 +1,189 @@
+export type Role =
+  | 'intake'
+  | 'planner'
+  | 'designer'
+  | 'spec-writer'
+  | 'builder'
+  | 'reviewer-code'
+  | 'reviewer-design'
+  | 'approver';
+
+export const ROLES: Role[] = [
+  'intake',
+  'planner',
+  'designer',
+  'spec-writer',
+  'builder',
+  'reviewer-code',
+  'reviewer-design',
+  'approver',
+];
+
+export type Stage =
+  | 'intake'
+  | 'needs-info'
+  | 'plan'
+  | 'plan-review'
+  | 'design'
+  | 'design-review'
+  | 'spec'
+  | 'build'
+  | 'gate'
+  | 'review'
+  | 'approve'
+  | 'delivering'
+  | 'needs-human'
+  | 'rejected'
+  | 'done';
+
+export const RUNNABLE_STAGES: Stage[] = [
+  'intake',
+  'plan',
+  'design',
+  'spec',
+  'build',
+  'gate',
+  'review',
+  'approve',
+  'delivering',
+];
+
+export const WAITING_STAGES: Stage[] = [
+  'needs-info',
+  'plan-review',
+  'design-review',
+  'needs-human',
+];
+
+export const TERMINAL_STAGES: Stage[] = ['rejected', 'done'];
+
+export interface HarnessConfig {
+  command: string;
+  extra_args?: string[];
+  models: Record<string, string>;
+}
+
+export interface RoleConfig {
+  model: string;
+  harness?: string;
+}
+
+interface DevConfig {
+  command: string;
+  url: string;
+}
+
+export interface ProjectSection {
+  root: string;
+  setup: string[];
+  checks: string[];
+  dev?: DevConfig;
+}
+
+export interface DesignSection {
+  tool: string;
+  notes: string;
+}
+
+export interface ProjectConfig {
+  project: ProjectSection;
+  design: DesignSection;
+  base_branch: string;
+  default_harness: string;
+  harnesses: Record<string, HarnessConfig>;
+  roles: Partial<Record<Role, RoleConfig>>;
+  delivery: 'auto' | 'github' | 'local';
+  merge_method: 'squash' | 'merge' | 'rebase';
+  max_rounds: number;
+}
+
+export interface PlanTask {
+  id: string;
+  title: string;
+  goal: string;
+  deliverable: string;
+  tool: string;
+  done_when: string;
+  app_routes: string[];
+}
+
+export interface IntakeResult {
+  decision: 'ACCEPT' | 'NEEDS-INFO' | 'REJECT';
+  risk: 'low' | 'medium' | 'high';
+  surfaces: Array<'ui' | 'security'>;
+  scope: string;
+  design_kind: 'new' | 'extend' | 'redesign';
+  questions?: string[];
+  reason?: string;
+}
+
+interface UsageRecord {
+  role: Role;
+  stage: Stage;
+  startedAt: string;
+  seconds: number;
+  tokens?: number;
+  costUsd?: number;
+}
+
+export interface Job {
+  id: string;
+  title: string;
+  source: 'github' | 'local';
+  issue?: number;
+  issueUrl?: string;
+  stage: Stage;
+  createdAt: string;
+  updatedAt: string;
+  baseBranch: string;
+  baseSha: string;
+  branch: string;
+  worktree: string;
+  config: ProjectConfig;
+  deliveryMode: 'github' | 'local';
+  risk?: 'low' | 'medium' | 'high';
+  surfaces?: Array<'ui' | 'security'>;
+  scope?: string;
+  designKind?: 'new' | 'extend' | 'redesign';
+  planHash?: string;
+  taskIndex: number;
+  taskApprovals: Record<string, string>;
+  designHash?: string;
+  round: number;
+  feedbackCount: number;
+  redesignCount: number;
+  resumeStage?: Stage;
+  reason?: string;
+  question?: string;
+  error?: string;
+  prUrl?: string;
+  prNumber?: number;
+  builderSessionId?: string;
+  questionAt?: string;
+  questionMarker?: string;
+  metrics: UsageRecord[];
+}
+
+export interface AgentUsage {
+  tokens?: number;
+  costUsd?: number;
+}
+
+export interface AgentResult {
+  text: string;
+  sessionId?: string;
+  usage?: AgentUsage;
+}
+
+export interface AgentRequest {
+  role: Role;
+  prompt: string;
+  cwd: string;
+  harness: string;
+  command: string;
+  extraArgs: string[];
+  modelId: string;
+  sessionId?: string;
+  timeoutMs: number;
+  logDir: string;
+}

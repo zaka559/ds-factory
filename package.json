@@ -1,0 +1,33 @@
+{
+  "name": "ds-factory",
+  "version": "0.1.0",
+  "description": "Tiny local runtime that turns UI/UX requests into human-approved designs and reviewed front-end changes.",
+  "type": "module",
+  "bin": {
+    "ds-factory": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "skills.lock.json",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/core.test.ts test/adapters.test.ts test/project.test.ts test/e2e.test.ts"
+  },
+  "dependencies": {
+    "playwright": "^1.55.0",
+    "yaml": "^2.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}

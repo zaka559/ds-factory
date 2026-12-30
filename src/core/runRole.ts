@@ -1,0 +1,184 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentRequest, AgentResult, AgentUsage, Job, PlanTask, Role } from './types.js';
+import { resolveRole } from './config.js';
+import { buildPrompt } from '../prompts.js';
+import { prepareRoleSkills, packageRoot, detectReact } from './skills.js';
+import { hashDirectory } from './hash.js';
+import { snapshotArtifacts, diffSnapshots, outsideScope } from './scope.js';
+import { worktreeSnapshot } from './git.js';
+import { saveJob } from './jobs.js';
+import { runAgent as defaultRunAgent } from '../adapters/index.js';
+
+export interface RoleSpec {
+  role: Role;
+  allowed: string[];
+  task?: PlanTask;
+  tasks?: PlanTask[];
+  taskId?: string;
+  round?: number;
+  outputHint?: string;
+  sessionId?: string;
+}
+
+export interface RuntimeDeps {
+  runAgent?: (req: AgentRequest) => Promise<AgentResult>;
+}
+
+interface GuardOutcome {
+  spec: RoleSpec;
+  ok: boolean;
+  text?: string;
+  sessionId?: string;
+  usage?: AgentUsage;
+  durationMs: number;
+  error?: string;
+}
+
+interface GuardedBatch {
+  violation?: string;
+  outcomes: GuardOutcome[];
+}
+
+function readReferencesHash(referencesDir: string): { hash?: string; error?: string } {
+  try {
+    return { hash: hashDirectory(referencesDir) };
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}
+
+function takeWorktreeSnapshot(worktree: string): string | undefined {
+  if (!fs.existsSync(worktree)) return undefined;
+  try {
+    return worktreeSnapshot(worktree);
+  } catch {
+    return undefined;
+  }
+}
+
+function agentTimeoutMs(): number {
+  const raw = Number(process.env.DS_FACTORY_AGENT_TIMEOUT_MS ?? '');
+  return Number.isFinite(raw) && raw > 0 ? raw : 30 * 60_000;
+}
+
+/**
+ * Run one or more role agents for the same job, enforcing:
+ * - ds-factory/references unchanged (hashed before/after),
+ * - worktree unchanged for non-builder roles,
+ * - job-folder writes limited to the union of the roles' allowed scopes.
+ */
+export async function runAgentSpecs(
+  repoRoot: string,
+  job: Job,
+  specs: RoleSpec[],
+  deps: RuntimeDeps,
+): Promise<GuardedBatch> {
+  const jobDir = path.join(repoRoot, 'ds-factory', 'jobs', job.id);
+  const worktree = path.join(repoRoot, job.worktree);
+  const referencesDir = path.join(repoRoot, 'ds-factory', 'references');
+  const logDir = path.join(jobDir, 'logs');
+  const runAgent = deps.runAgent ?? defaultRunAgent;
+
+  const beforeRefs = readReferencesHash(referencesDir);
+  if (beforeRefs.error) {
+    return { violation: `references-invalid: ${beforeRefs.error}`, outcomes: [] };
+  }
+  const beforeArtifacts = snapshotArtifacts(jobDir);
+  const hasNonBuilder = specs.some((s) => s.role !== 'builder');
+  const beforeWorktree = hasNonBuilder ? takeWorktreeSnapshot(worktree) : undefined;
+
+  const react = detectReact(worktree, job.config.project.root);
+  const tasks = specs[0]?.tasks;
+
+  const launches = specs.map(async (spec): Promise<GuardOutcome> => {
+    const started = Date.now();
+    const outcome: GuardOutcome = { spec, ok: false, durationMs: 0 };
+    try {
+      const skills = prepareRoleSkills(spec.role, jobDir, { react: spec.role === 'builder' && react, root: packageRoot() });
+      const prompt = buildPrompt({
+        role: spec.role,
+        repoRoot,
+        job,
+        jobDir,
+        worktree,
+        referencesDir,
+        skills,
+        task: spec.task,
+        tasks: spec.tasks ?? tasks,
+        taskId: spec.taskId ?? spec.task?.id,
+        round: spec.round ?? job.round,
+        outputPath: spec.outputHint,
+        react,
+      });
+      const resolved = resolveRole(job.config, spec.role);
+      const cwd = fs.existsSync(worktree) ? worktree : repoRoot;
+      const req: AgentRequest = {
+        role: spec.role,
+        prompt,
+        cwd,
+        harness: resolved.harnessName,
+        command: resolved.command,
+        extraArgs: resolved.extraArgs,
+        modelId: resolved.modelId,
+        ...(spec.sessionId ? { sessionId: spec.sessionId } : {}),
+        timeoutMs: agentTimeoutMs(),
+        logDir,
+      };
+      const result = await runAgent(req);
+      outcome.ok = true;
+      outcome.text = result.text;
+      outcome.sessionId = result.sessionId;
+      outcome.usage = result.usage;
+    } catch (err) {
+      outcome.ok = false;
+      outcome.error = (err as Error).message;
+    }
+    outcome.durationMs = Date.now() - started;
+    return outcome;
+  });
+
+  const outcomes = await Promise.all(launches);
+
+  // Metrics: every attempt is recorded, including failed ones.
+  for (const outcome of outcomes) {
+    job.metrics.push({
+      role: outcome.spec.role,
+      stage: job.stage,
+      startedAt: new Date(Date.now() - outcome.durationMs).toISOString(),
+      seconds: Math.round(outcome.durationMs / 100) / 10,
+      ...(outcome.usage?.tokens !== undefined ? { tokens: outcome.usage.tokens } : {}),
+      ...(outcome.usage?.costUsd !== undefined ? { costUsd: outcome.usage.costUsd } : {}),
+    });
+  }
+  saveJob(repoRoot, job);
+
+  // References check.
+  const afterRefs = readReferencesHash(referencesDir);
+  if (afterRefs.error) return { violation: `references-invalid: ${afterRefs.error}`, outcomes };
+  if (afterRefs.hash !== beforeRefs.hash) {
+    return { violation: 'references-modified: ds-factory/references changed during an agent run', outcomes };
+  }
+
+  // Worktree check for non-builder roles.
+  if (hasNonBuilder) {
+    const afterWorktree = takeWorktreeSnapshot(worktree);
+    if (afterWorktree !== beforeWorktree) {
+      return { violation: 'worktree-modified: a non-builder role changed the git worktree', outcomes };
+    }
+  }
+
+  // Job-folder write scope check.
+  const afterArtifacts = snapshotArtifacts(jobDir);
+  const diff = diffSnapshots(beforeArtifacts, afterArtifacts);
+  const unionAllowed = specs.flatMap((s) => s.allowed);
+  const violations = outsideScope(diff.changed, unionAllowed);
+  if (violations.length > 0) {
+    return {
+      violation: `agent-scope: an agent wrote outside its allowed artifacts: ${violations.join(', ')}`,
+      outcomes,
+    };
+  }
+
+  return { outcomes };
+}
