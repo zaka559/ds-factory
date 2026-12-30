@@ -29,12 +29,13 @@ const tokens = (): Record<string, string> => Object.fromEntries([...PAGE.matchAl
 test('dashboard page: light surfaces only, and text stays readable on all of them', () => {
   const colors = tokens();
   const surfaces = Object.entries(colors).filter(([name]) => /^(paper|field|line|tint-.+)$/.test(name));
-  assert.ok(surfaces.length >= 9);
+  assert.ok(surfaces.length >= 7);
   for (const [name, hex] of surfaces) {
     assert.ok(luminance(hex) > 0.7, `--${name} ${hex} is not a light color`);
     for (const text of ['ink', 'ink-soft']) assert.ok(contrast(colors[text], hex) >= 4.5, `--${text} on --${name}`);
   }
-  assert.ok(contrast(colors.accent, colors.paper) >= 4.5, 'white on the blue button, blue on white');
+  assert.ok(contrast(colors.accent, colors.paper) >= 4.5, 'white on the primary button');
+  for (const tone of ['blue', 'orange', 'red', 'green']) assert.ok(contrast(colors[`on-${tone}`], colors[`tint-${tone}`]) >= 4.5, `text on the ${tone} tag`);
   const dark = [...PAGE.matchAll(/background(?:-color)?:\s*var\(--([a-z-]+)\)/g)].map((m) => m[1]).filter((n) => n.startsWith('ink'));
   assert.deepEqual(dark, ['ink'], 'only the short messages are dark');
   assert.match(PAGE, /\.toast \{[^}]*background: var\(--ink\); color: var\(--paper\)/);
@@ -218,7 +219,7 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
   }
 });
 
-test('dashboard page: the copy button is an icon with a name, and the active view is blue', async (t) => {
+test('dashboard page: the copy button is an icon with a name, the active view is white, the main button black', async (t) => {
   const browser = await openBrowser();
   if (!browser) return t.skip('no browser installed');
   try {
@@ -227,8 +228,24 @@ test('dashboard page: the copy button is an icon with a name, and the active vie
       const page = await browser.newPage();
       await page.goto(url);
       const color = (selector: string): Promise<string> => page.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
-      assert.equal(await color('[data-view="board"]'), 'rgb(43, 84, 230)');
-      assert.equal(await color('[data-view="list"]'), 'rgb(255, 255, 255)');
+      assert.equal(await color('[data-view="board"]'), 'rgb(255, 255, 255)');
+      assert.equal(await color('[data-view="list"]'), 'rgba(0, 0, 0, 0)');
+      assert.equal(await page.textContent('#project'), path.basename(repo));
+
+      // The sidebar filters the board, and hides columns without a match.
+      await page.click('[data-filter="finished"]');
+      assert.match(await page.innerText('#main'), /No job is finished yet/);
+      await page.fill('#search', ids[1]);
+      await page.click('[data-filter="you"]');
+      assert.equal(await page.locator('.col').count(), 1);
+      await page.fill('#search', '');
+      await page.click('[data-filter="all"]');
+      assert.equal(await page.locator('.col').count(), 6);
+
+      await page.click(`[data-job="${ids[1]}"]`);
+      await page.waitForSelector('[data-act="approve"]');
+      assert.equal(await color('[data-act="approve"]'), 'rgb(24, 24, 27)');
+      await page.keyboard.press('Escape');
       await page.click(`[data-job="${ids[0]}"]`);
       const copy = page.getByRole('button', { name: 'Copy command' });
       assert.equal((await copy.innerText()).trim(), '');
