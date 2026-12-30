@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureDir, readJson } from './fs.js';
-import { hashFileMap, sha256File, listFilesRecursive } from './hash.js';
+import { hashFileMap, listFilesRecursive, sha256File, sha256TextFileNormalized } from './hash.js';
 import type { Role } from './types.js';
 
 export function packageRoot(): string {
@@ -45,6 +45,14 @@ function skillsLockPath(root = packageRoot()): string {
 function computeSkillTreeHash(skillDir: string): string {
   const files: Record<string, string> = {};
   for (const rel of listFilesRecursive(skillDir)) {
+    files[rel] = sha256TextFileNormalized(path.join(skillDir, rel));
+  }
+  return hashFileMap(files);
+}
+
+function computeSkillTreeHashRaw(skillDir: string): string {
+  const files: Record<string, string> = {};
+  for (const rel of listFilesRecursive(skillDir)) {
     files[rel] = sha256File(path.join(skillDir, rel));
   }
   return hashFileMap(files);
@@ -79,7 +87,10 @@ export function verifySkillPins(root = packageRoot()): { ok: boolean; errors: st
     }
     try {
       const actual = computeSkillTreeHash(dir);
-      if (actual !== entry.treeHash) errors.push(`skill ${name} hash mismatch (edited or incomplete)`);
+      const actualRaw = computeSkillTreeHashRaw(dir);
+      if (actual !== entry.treeHash && actualRaw !== entry.treeHash) {
+        errors.push(`skill ${name} hash mismatch (edited or incomplete)`);
+      }
     } catch (err) {
       errors.push(`skill ${name}: ${(err as Error).message}`);
     }
