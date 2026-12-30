@@ -230,9 +230,13 @@ test('dashboard page: the copy button is an icon with a name, the active view is
       const color = (selector: string): Promise<string> => page.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
       assert.equal(await color('[data-view="board"]'), 'rgb(255, 255, 255)');
       assert.equal(await color('[data-view="list"]'), 'rgba(0, 0, 0, 0)');
-      assert.equal(await page.textContent('#project'), path.basename(repo));
 
-      // The sidebar filters the board, and hides columns without a match.
+      // The tabs sit above the board. They filter it, and hide columns without a match.
+      const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+      const tabs = await box('#nav');
+      const board = await box('.board');
+      assert.ok(tabs.y + tabs.height <= board.y, 'tabs above the board');
+      assert.ok(board.x <= 1, 'board starts at the left edge');
       await page.click('[data-filter="finished"]');
       assert.match(await page.innerText('#main'), /No job is finished yet/);
       await page.fill('#search', ids[1]);
@@ -245,6 +249,11 @@ test('dashboard page: the copy button is an icon with a name, the active view is
       await page.click(`[data-job="${ids[1]}"]`);
       await page.waitForSelector('[data-act="approve"]');
       assert.equal(await color('[data-act="approve"]'), 'rgb(24, 24, 27)');
+      // The panel touches the top, right and bottom of the window once it has slid in.
+      await page.waitForFunction(() => {
+        const p = document.getElementById('sheet')!.getBoundingClientRect();
+        return p.top === 0 && p.right === window.innerWidth && p.bottom === window.innerHeight;
+      }, undefined, { timeout: 5000 });
       await page.keyboard.press('Escape');
       await page.click(`[data-job="${ids[0]}"]`);
       const copy = page.getByRole('button', { name: 'Copy command' });

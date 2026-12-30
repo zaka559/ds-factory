@@ -200,7 +200,7 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
 
         if (method === 'GET' && pathname === '/api/jobs') {
           const jobs = listJobs(repoRoot).map((j) => jobSummary(j, repoRoot));
-          sendJson(res, 200, { project: path.basename(repoRoot), running: isRunActive(repoRoot), jobs });
+          sendJson(res, 200, { running: isRunActive(repoRoot), jobs });
           return;
         }
 

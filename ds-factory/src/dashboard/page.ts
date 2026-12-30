@@ -19,7 +19,7 @@ export const PAGE = String.raw`<!doctype html>
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; min-height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); background: var(--paper); color: var(--ink); font: 14px/1.5 var(--body); }
+  body { margin: 0; padding: 22px 20px 32px; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--body); }
   button, input, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
   h1, h2, h3, p { margin: 0; }
@@ -28,32 +28,22 @@ export const PAGE = String.raw`<!doctype html>
   svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
-  .side { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; padding: 20px 12px 16px; border-right: 1px solid var(--line); background: var(--field); }
-  .brand { display: flex; align-items: center; gap: 9px; padding: 0 8px; }
-  .brand svg { flex: none; width: 26px; height: 26px; }
-  .brand strong { display: block; font-size: 16px; font-weight: 600; line-height: 1.2; letter-spacing: -.02em; }
-  .brand span { display: block; color: var(--ink-soft); font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
-  .search { display: flex; align-items: center; gap: 9px; margin: 18px 0 14px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink-soft); }
-  .search:focus-within { outline: 2px solid var(--ink); }
-  .search input { width: 100%; min-width: 0; min-height: 34px; border: 0; outline: 0; background: none; color: var(--ink); }
-  .search input::placeholder { color: var(--ink-soft); opacity: 1; }
-  .nav { display: grid; gap: 3px; }
-  .nav button { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--ink-soft); font-weight: 500; text-align: left; white-space: nowrap; }
-  .nav button:hover { color: var(--ink); }
-  .nav button[aria-pressed="true"] { border-color: var(--line); background: var(--paper); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .05); }
-  .nav .num { margin-left: auto; }
+  .top { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; min-height: 36px; }
+  h1 { font-size: 24px; letter-spacing: -.025em; overflow-wrap: anywhere; }
+  .status { display: flex; align-items: baseline; gap: 8px; margin-right: auto; color: var(--ink-soft); }
   .num { min-width: 20px; padding: 0 6px; border-radius: 6px; background: var(--line); color: var(--ink-soft); font-size: 12px; font-weight: 500; line-height: 20px; text-align: center; }
   .num.hot { background: var(--tint-orange); color: var(--on-orange); }
-  .status { display: flex; align-items: baseline; gap: 9px; margin-top: auto; padding: 0 10px; color: var(--ink-soft); font-size: 13px; }
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--edge); }
   .running .status .dot { background: var(--green); }
   .offline .status .dot { background: var(--red); }
 
-  .page { min-width: 0; padding: 26px 20px 32px; }
-  h1 { font-size: 24px; letter-spacing: -.025em; }
-  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+  .search { display: flex; align-items: center; gap: 9px; width: 200px; margin-left: auto; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink-soft); }
+  .search:focus-within { outline: 2px solid var(--ink); }
+  .search input { width: 100%; min-width: 0; min-height: 34px; border: 0; outline: 0; background: none; color: var(--ink); }
+  .search input::placeholder { color: var(--ink-soft); opacity: 1; }
   .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 9px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
-  .seg button { min-height: 30px; padding: 0 13px; border: 0; border-radius: 7px; background: none; color: var(--ink-soft); font-weight: 500; }
+  .seg button { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 13px; border: 0; border-radius: 7px; background: none; color: var(--ink-soft); font-weight: 500; white-space: nowrap; }
   .seg button:hover { color: var(--ink); }
   .seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
   .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font-weight: 500; }
@@ -101,7 +91,7 @@ export const PAGE = String.raw`<!doctype html>
   .cmd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .cmd code { min-width: 0; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); font: 13px/1.55 var(--mono); overflow-wrap: anywhere; }
 
-  .sheet { width: min(820px, calc(100vw - 20px)); max-width: none; height: calc(100dvh - 20px); max-height: none; margin: 10px 10px 10px auto; padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); color: inherit; overflow-y: auto; box-shadow: 0 16px 60px rgb(0 0 0 / .18); }
+  .sheet { width: min(820px, calc(100vw - 20px)); max-width: none; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; border-left: 1px solid var(--line); background: var(--paper); color: inherit; overflow-y: auto; box-shadow: 0 16px 60px rgb(0 0 0 / .18); }
   .sheet:focus { outline: none; }
   body:has(.sheet[open]) { overflow: hidden; }
   .sheet::backdrop { background: var(--line); opacity: .65; }
@@ -132,13 +122,11 @@ export const PAGE = String.raw`<!doctype html>
   .toast .dot { background: var(--green); }
   .toast.bad .dot { background: var(--red); }
 
-  @media (max-width: 860px) {
-    body { display: block; }
-    .side { position: static; display: grid; grid-template-columns: 1fr auto; align-items: center; height: auto; padding: 14px 16px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
-    .status { grid-area: 1 / 2; max-width: 46vw; margin: 0; padding: 0; }
-    .search { grid-column: 1 / -1; margin: 12px 0 10px; }
-    .nav { grid-column: 1 / -1; display: flex; overflow-x: auto; scrollbar-width: none; }
-    .page { padding: 18px 16px 28px; }
+  @media (max-width: 940px) {
+    body { padding: 16px 16px 28px; }
+    .search { order: 1; flex: 1; width: auto; margin: 0; }
+    .bar > :last-child { order: 1; }
+    #nav { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
     .board, .board.some { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(78vw, 320px); margin: 16px -16px 0; padding: 0 16px 12px; scroll-snap-type: x proximity; scroll-padding: 16px; }
     .col { scroll-snap-align: start; }
     .board.list { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); }
@@ -152,23 +140,17 @@ export const PAGE = String.raw`<!doctype html>
 </style>
 </head>
 <body>
-<aside class="side">
-  <div class="brand">
-    <svg viewBox="0 0 26 26" aria-hidden="true"><path d="M2 24V11.5l6.5 4.5v-4.5L15 16V3h7a2 2 0 0 1 2 2v19z" fill="var(--ink)"/><path d="M6 19h3.5v5H6zM12.5 19H16v5h-3.5zM19 19h2.5v5H19z" fill="var(--field)"/></svg>
-    <div><strong>ds-factory</strong><span id="project"></span></div>
-  </div>
-  <label class="search"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><input id="search" type="search" placeholder="Search jobs" aria-label="Search jobs" autocomplete="off"></label>
-  <nav class="nav" id="nav" aria-label="Jobs"></nav>
+<header class="top">
+  <h1>Jobs</h1>
   <div class="status" role="status"><span class="dot"></span><span id="status">Connecting</span></div>
-</aside>
-<div class="page">
-  <h1 id="title">All jobs</h1>
-  <div class="bar">
-    <div class="seg" role="group" aria-label="View"><button type="button" data-view="board">Board</button><button type="button" data-view="list">List</button></div>
-    <button type="button" class="btn go" id="run" data-copy="npx ds-factory run" hidden></button>
-  </div>
-  <main id="main"></main>
+  <button type="button" class="btn go" id="run" data-copy="npx ds-factory run" hidden></button>
+</header>
+<div class="bar">
+  <div class="seg" id="nav" role="group" aria-label="Show"></div>
+  <label class="search"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg><input id="search" type="search" placeholder="Search jobs" aria-label="Search jobs" autocomplete="off"></label>
+  <div class="seg" role="group" aria-label="View"><button type="button" data-view="board">Board</button><button type="button" data-view="list">List</button></div>
 </div>
+<main id="main"></main>
 <dialog class="sheet" id="sheet" aria-labelledby="sheet-title"></dialog>
 <div class="toast" id="toast" role="status" popover="manual"></div>
 <script>
@@ -289,7 +271,6 @@ function column(col, shown) {
 function render() {
   paint($('nav'), Object.entries(FILTERS).map(([key, f]) => '<button type="button" data-key="' + key + '" data-filter="' + key + '" aria-pressed="' + (key === filter) + '">' + icon(ICONS[f.icon]) + f.name + '<span class="num' + (key === 'you' && jobs.some(isYours) ? ' hot' : '') + '">' + jobs.filter(f.test).length + '</span></button>').join(''));
   document.querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
-  $('title').textContent = FILTERS[filter].name;
   $('run').hidden = running || !jobs.some(FILTERS.agents.test);
   const words = $('search').value.trim().toLowerCase();
   const shown = jobs.filter((j) => FILTERS[filter].test(j) && (j.title + ' ' + j.id).toLowerCase().includes(words));
@@ -306,7 +287,6 @@ async function poll() {
   try {
     const data = await api('/api/jobs');
     jobs = data.jobs; running = data.running;
-    $('project').textContent = data.project;
     document.body.className = running ? 'running' : '';
     $('status').textContent = running ? 'Running' : 'Not running';
     render();
