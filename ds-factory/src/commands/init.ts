@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, writeFileAtomic } from '../core/fs.js';
+import { detectProject } from '../setup/detect.js';
 import { BRIEFS_REL, CONFIG_REL, DESIGNS_REL, REFERENCES_REL, RULES_REL, configPath, loadConfig } from '../core/config.js';
 import { branchExists, currentBranch, git, gitIdentity, hasHead, isGitRepo, repoRootOf, setPlaceholderAuthor } from '../core/git.js';
 import { ensureLabels, githubProblems, NEEDS_AUTHOR } from '../sources/github.js';
@@ -128,48 +129,6 @@ function yamlStr(value: string): string {
 
 function yamlList(items: string[]): string {
   return `[${items.map(yamlStr).join(', ')}]`;
-}
-
-function detectPackageManager(cwd: string): 'npm' | 'pnpm' | 'yarn' | 'bun' {
-  if (fs.existsSync(path.join(cwd, 'pnpm-lock.yaml'))) return 'pnpm';
-  if (fs.existsSync(path.join(cwd, 'yarn.lock'))) return 'yarn';
-  if (fs.existsSync(path.join(cwd, 'bun.lockb')) || fs.existsSync(path.join(cwd, 'bun.lock'))) return 'bun';
-  return 'npm';
-}
-
-function detectProject(cwd: string): { project: ProjectSection; notes: string[] } {
-  const notes: string[] = [];
-  const pkgFile = path.join(cwd, 'package.json');
-  if (!fs.existsSync(pkgFile)) {
-    notes.push(`No package.json found at the repo root; edit project.root/setup/checks/dev in ${CONFIG_REL}.`);
-    return { project: { root: '.', setup: [], checks: [] }, notes };
-  }
-  let pkg: { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-  try {
-    pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
-  } catch (err) {
-    notes.push(`package.json could not be parsed (${(err as Error).message}); edit project commands manually.`);
-    return { project: { root: '.', setup: [], checks: [] }, notes };
-  }
-  const pm = detectPackageManager(cwd);
-  const hasLock = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock'].some((f) => fs.existsSync(path.join(cwd, f)));
-  const setup = pm === 'npm' && fs.existsSync(path.join(cwd, 'package-lock.json')) ? ['npm ci'] : [`${pm} install`];
-  const scripts = pkg.scripts ?? {};
-  const runScript = (name: string): string => (pm === 'npm' || pm === 'pnpm' || pm === 'bun' ? `${pm} run ${name}` : `yarn ${name}`);
-  const checks: string[] = [];
-  for (const name of ['lint', 'typecheck', 'test', 'build']) {
-    if (scripts[name]) checks.push(runScript(name));
-  }
-  const project: ProjectSection = { root: '.', setup, checks };
-  if (scripts.dev) {
-    const devArgs = pm === 'yarn' ? `yarn dev --port {port}` : `${pm} run dev -- --port {port}`;
-    project.dev = { command: devArgs, url: 'http://127.0.0.1:{port}' };
-  } else {
-    notes.push('No "dev" script found; browser smoke is skipped until project.dev is configured.');
-  }
-  if (!hasLock && pm === 'npm') notes.push('No lockfile found; setup uses "npm install".');
-  notes.push(`Detected package manager: ${pm}.`);
-  return { project, notes };
 }
 
 function newProjectPreset(): ProjectSection {
