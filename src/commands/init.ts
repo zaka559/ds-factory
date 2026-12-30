@@ -77,11 +77,14 @@ export const RULES_TEMPLATE = `# Project Rules
 - Do not write \`docs/references/**\` or \`.ds-factory/config.yaml\`.
 
 ## Coding conventions
-- Language/framework: <fill>
+- Project type: <fill e.g. website, web app, mobile app, desktop app>
+- Platforms: <fill e.g. responsive web, iOS, Android>
+- Frontend tech stack: <fill e.g. TypeScript, React, Vite>
+- Styling/UI: <fill e.g. Tailwind, shadcn/ui, tokens>
 - File/folder naming: <fill>
 - Component/module patterns: <fill>
 - State/data fetching: <fill>
-- Styling system/tokens: <fill>
+- Routing: <fill>
 - Error/loading/empty handling: <fill>
 - Testing required: <fill>
 - Lint/format/typecheck commands: <fill>
