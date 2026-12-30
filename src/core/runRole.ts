@@ -118,12 +118,14 @@ export async function runAgentSpecs(
         prompt,
         cwd,
         harness: resolved.harnessName,
+        mode: resolved.mode,
         command: resolved.command,
         extraArgs: resolved.extraArgs,
         modelId: resolved.modelId,
         ...(spec.sessionId ? { sessionId: spec.sessionId } : {}),
         timeoutMs: agentTimeoutMs(),
         logDir,
+        ...(spec.outputHint ? { outputPath: spec.outputHint } : {}),
       };
       const result = await runAgent(req);
       outcome.ok = true;

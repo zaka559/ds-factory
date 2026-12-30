@@ -46,7 +46,7 @@ Init detects package manager/scripts and never overwrites existing ds-factory fi
 
 ## Configure
 
-Edit `ds-factory/config.yaml` (protected; agents cannot change it). Set real model IDs and base branch:
+Edit `ds-factory/config.yaml` (protected; agents cannot change it). Set real model IDs and base branch. Use `mode: session` if you want to produce role artifacts in your active OpenCode chat instead of spawning `opencode run`:
 
 ```yaml
 base_branch: dev                  # auto | dev | main | ...

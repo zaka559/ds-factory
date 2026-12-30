@@ -122,6 +122,7 @@ export function renderConfig(project: ProjectSection, delivery: 'auto' | 'github
   lines.push('# Harnesses: the CLI command is run in headless mode by the adapter.');
   lines.push('# opencode -> `opencode run --format json --auto --model <id> ...`');
   lines.push('# claude-code -> `claude -p --output-format json --model <id>` (session resume uses --resume)');
+  lines.push('# mode: cli (default) spawns harness CLI; mode: session waits for you to write the artifact in your active OpenCode session.');
   lines.push('# models map aliases (fast/smart/vision or any name you use in roles) to real model ids.');
   lines.push('default_harness: opencode');
   lines.push('harnesses:');

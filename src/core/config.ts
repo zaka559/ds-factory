@@ -89,8 +89,13 @@ export function validateConfig(raw: unknown): ProjectConfig {
     if (Object.keys(models).length === 0) {
       throw new Error(`harnesses.${name}.models must define at least one model`);
     }
+    const modeRaw = h.mode ?? 'cli';
+    if (modeRaw !== 'cli' && modeRaw !== 'session') {
+      throw new Error(`harnesses.${name}.mode must be "cli" or "session"`);
+    }
     harnesses[name] = {
       command: requireString(h.command, `harnesses.${name}.command`),
+      mode: modeRaw,
       models,
       ...(h.extra_args !== undefined
         ? { extra_args: stringArray(h.extra_args, `harnesses.${name}.extra_args`) }
@@ -169,6 +174,7 @@ export function loadConfig(repoRoot: string): ProjectConfig {
 
 interface ResolvedRole {
   harnessName: string;
+  mode: 'cli' | 'session';
   command: string;
   extraArgs: string[];
   modelId: string;
@@ -185,6 +191,7 @@ export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
   }
   return {
     harnessName,
+    mode: harness.mode ?? 'cli',
     command: harness.command,
     extraArgs: harness.extra_args ?? [],
     modelId,
