@@ -9,7 +9,7 @@ import { branchExists, currentBranch, git, gitIdentity, hasHead, isGitRepo, repo
 import { ensureLabels, githubProblems, NEEDS_AUTHOR } from '../sources/github.js';
 import type { ProjectSection } from '../core/types.js';
 
-interface InitOptions {
+export interface InitOptions {
   new?: boolean;
   stack?: string;
   delivery?: 'auto' | 'github' | 'local';
@@ -131,28 +131,53 @@ function configuredDelivery(repoRoot: string): 'auto' | 'github' | 'local' | und
   }
 }
 
-export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
+/** What is wrong with a base branch name, or undefined when jobs can use it. */
+export function baseProblem(root: string, name: string): string | undefined {
+  const base = name.trim();
+  if (!base || /\s/.test(base)) return '--base must be a branch name without whitespace';
+  if (base === 'auto') return undefined;
+  if (base.startsWith('-') || git(root, ['check-ref-format', '--branch', base], { allowFail: true }).status !== 0) {
+    return `"${base}" is not a valid branch name`;
+  }
+  // A repository without commits gets the branch from init.
+  if (isGitRepo(root) && hasHead(root) && !branchExists(root, base)) {
+    return `Base branch "${base}" does not exist in this repository. Create it first (for example "git switch -c ${base}") or choose an existing branch.`;
+  }
+  return undefined;
+}
+
+/** Everything that can be refused before anything is written. */
+export function checkInitOptions(cwd: string, opts: InitOptions): void {
   if (opts.new && opts.stack && opts.stack !== 'vite-react-ts') {
     throw new Error(`Unsupported --stack "${opts.stack}". Supported preset: vite-react-ts.`);
   }
   if (opts.delivery !== undefined && !['auto', 'github', 'local'].includes(opts.delivery)) throw new Error('delivery must be auto, github or local');
-  const requestedBase = (opts.base ?? opts.answers?.baseBranch)?.trim();
-  if (requestedBase !== undefined && (!requestedBase || /\s/.test(requestedBase))) {
-    throw new Error('--base must be a branch name without whitespace');
+  const abs = path.resolve(cwd);
+  ensureDir(abs);
+  const base = opts.base ?? opts.answers?.baseBranch;
+  const problem = base === undefined ? undefined : baseProblem(abs, base);
+  if (problem) throw new Error(problem);
+
+  // GitHub commits must carry the user's own name.
+  const existingRoot = isGitRepo(abs) ? repoRootOf(abs) : abs;
+  const delivery = configuredDelivery(existingRoot) ?? opts.delivery ?? opts.answers?.delivery;
+  if (delivery === 'github' && gitIdentity(existingRoot) !== 'set') {
+    const gitInit = isGitRepo(abs) ? '' : ' In a new folder, run "git init -b main" first.';
+    throw new Error(`GitHub delivery needs ${NEEDS_AUTHOR}.${gitInit} Then rerun "ds-factory init", or use "--delivery local".`);
   }
+}
+
+export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
+  checkInitOptions(cwd, opts);
+  const requestedBase = (opts.base ?? opts.answers?.baseBranch)?.trim();
   const explicitBase = requestedBase && requestedBase !== 'auto' ? requestedBase : undefined;
 
   const abs = path.resolve(cwd);
   ensureDir(abs);
   const notes: string[] = [];
 
-  // GitHub commits must carry the user's own name. Checked before anything is written.
   const existingRoot = isGitRepo(abs) ? repoRootOf(abs) : abs;
   const delivery = configuredDelivery(existingRoot) ?? opts.delivery ?? opts.answers?.delivery ?? 'local';
-  if (delivery === 'github' && gitIdentity(existingRoot) !== 'set') {
-    const gitInit = isGitRepo(abs) ? '' : ' In a new folder, run "git init -b main" first.';
-    throw new Error(`GitHub delivery needs ${NEEDS_AUTHOR}.${gitInit} Then rerun "ds-factory init", or use "--delivery local".`);
-  }
   if (opts.delivery && opts.delivery !== delivery) {
     notes.push(`${CONFIG_REL} says "delivery: ${delivery}"; edit it there to use "${opts.delivery}".`);
   }
@@ -168,13 +193,8 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   const hadHead = hasHead(repoRoot);
   const canCreateBase = createdRepo || !hadHead;
 
-  // Existing repo with an explicit base: validate and switch before writing anything.
+  // Existing repo with an explicit base: switch before writing anything.
   if (explicitBase && !canCreateBase) {
-    if (!branchExists(repoRoot, explicitBase)) {
-      throw new Error(
-        `Base branch "${explicitBase}" does not exist in this repository. Create it first (for example "git switch -c ${explicitBase}") or choose an existing branch.`,
-      );
-    }
     if (currentBranch(repoRoot) !== explicitBase) {
       git(repoRoot, ['switch', explicitBase]);
       notes.push(`Switched to base branch "${explicitBase}".`);

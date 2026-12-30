@@ -1734,12 +1734,18 @@ test('cli: init + doctor through the CLI', async () => {
       const dir = newDir(env, 'cli-init');
       await withCwd(dir, async () => {
         const init = ioCapture();
-        assert.equal(await runCli(['init', '--new', '--delivery', 'local'], init.io), 0);
+        const detect = async () => ({
+          harnesses: [{ name: 'opencode' as const, command: 'opencode', installed: false, models: [] }],
+          project: { root: '.', setup: [], checks: [] },
+          rules: {},
+          notes: [],
+        });
+        assert.equal(await runCli(['init', '--new', '--delivery', 'local'], init.io, { detect }), 0);
         const text = init.out.join('\n');
         assert.match(text, /ds-factory initialized in/);
         assert.match(text, /config: created \.ds-factory\/config\.yaml/);
         assert.match(text, /git: initial commit created/);
-        assert.match(text, /edit \.ds-factory\/config\.yaml \(model ids!\)/);
+        assert.match(text, /--model-fast <id>/);
         const doctor = ioCapture();
         const code = await runCli(['doctor'], doctor.io);
         assert.equal(code, 1, 'placeholder model ids make doctor fail');

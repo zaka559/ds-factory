@@ -10,7 +10,8 @@ import { describeDetection, recommendedAnswers, summarizeAnswers } from '../src/
 import { runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
 import type { Detection, HarnessDetection, ModelInfo, SetupAnswers, SetupFlags } from '../src/setup/types.js';
 import { detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
-import { createTestEnv } from './helpers.js';
+import { runCli, type CliDeps } from '../src/cli.js';
+import { commitAll, createTestEnv, gitOk, initGit, type TestEnv } from './helpers.js';
 import { isModelId, joinCatalogue, presetModels, visionCandidates, type Catalogue } from '../src/setup/models.js';
 
 // ---------------------------------------------------------------------------
@@ -659,4 +660,141 @@ test('wizard: cancelling any question returns nothing', async () => {
     assert.equal(await runWizard(wizardInput(), at.ui), undefined, `question ${i}`);
   }
   assert.equal(await runWizard(wizardInput(), scripted([[/^Review/, 'cancel']]).ui), undefined);
+});
+
+// ---------------------------------------------------------------------------
+// init through the CLI
+// ---------------------------------------------------------------------------
+
+const READY = machine(OPENCODE, absent(CLAUDE));
+
+async function cli(dir: string, args: string[], deps: CliDeps = {}): Promise<{ code: number; out: string; err: string }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    const code = await runCli(args, { out: (l) => out.push(l), err: (l) => err.push(l) }, { detect: async () => structuredClone(READY), ...deps });
+    return { code, out: out.join('\n'), err: err.join('\n') };
+  } finally {
+    process.chdir(cwd);
+  }
+}
+
+async function withDir(fn: (dir: string, env: TestEnv) => Promise<void>): Promise<void> {
+  const env = createTestEnv('ds-factory-cli-init-');
+  try {
+    await env.run(async () => {
+      const dir = path.join(env.root, 'app');
+      fs.mkdirSync(dir);
+      await fn(dir, env);
+    });
+  } finally {
+    env.cleanup();
+  }
+}
+const configFile = (dir: string): string => path.join(dir, '.ds-factory', 'config.yaml');
+
+test('init --yes: writes the recommendations and says what will run', async () => {
+  await withDir(async (dir) => {
+    const res = await cli(dir, ['init', '--yes'], { prompter: scripted([[/./, 'never asked']]).ui });
+    assert.equal(res.code, 0, res.err);
+    const config = loadConfig(dir);
+    assert.equal(config.harnesses.opencode.mode, 'cli');
+    assert.equal(config.harnesses.opencode.models.smart, 'opencode/free-text');
+    for (const part of ['OpenCode 2.2.6', 'opencode/free-text', 'run unattended', '--mode session']) assert.ok(res.out.includes(part), part);
+    assert.equal(res.out.split('\n').at(-1), 'Next: npx ds-factory brief <file>');
+    assert.doesNotMatch(res.out, /^\[OK/m);
+    assert.match(res.out, /Doctor: OK|^\[(WARN|ERROR)/m);
+  });
+});
+
+test('init without a terminal: same result as --yes', async () => {
+  await withDir(async (dir) => {
+    const res = await cli(dir, ['init', '--mode', 'session', '--design-tool', 'figma', '--base', 'dev']);
+    assert.equal(res.code, 0, res.err);
+    const config = loadConfig(dir);
+    assert.deepEqual([config.harnesses.opencode.mode, config.design.tool, config.base_branch], ['session', 'Figma', 'dev']);
+    assert.equal(gitOk(dir, ['branch', '--show-current']).trim(), 'dev');
+    assert.doesNotMatch(res.out, /run unattended/);
+    assert.match(res.out, /Figma is not connected/);
+  });
+});
+
+test('init --new: the preset is used for commands and rules', async () => {
+  await withDir(async (dir) => {
+    const res = await cli(dir, ['init', '--new', '--yes']);
+    assert.equal(res.code, 0, res.err);
+    assert.deepEqual(loadConfig(dir).project.checks, ['npm run lint', 'npm run build']);
+    assert.match(fs.readFileSync(path.join(dir, 'docs', 'rules.md'), 'utf8'), /TypeScript, React, Vite/);
+  });
+});
+
+test('init wizard: writing creates the config, cancelling leaves the folder empty', async () => {
+  await withDir(async (dir) => {
+    const cancelled = await cli(dir, ['init'], { prompter: scripted([[/^Review/, 'cancel']]).ui });
+    assert.equal(cancelled.code, 1);
+    assert.match(cancelled.out, /Nothing was written\./);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    const written = await cli(dir, ['init'], { prompter: scripted([[/^6\/6 Base/, 'dev']]).ui });
+    assert.equal(written.code, 0, written.err);
+    assert.equal(loadConfig(dir).base_branch, 'dev');
+  });
+});
+
+test('init with an existing config: nothing is asked or changed', async () => {
+  await withDir(async (dir) => {
+    await cli(dir, ['init', '--yes']);
+    const before = fs.readFileSync(configFile(dir), 'utf8');
+    const never = async (): Promise<never> => {
+      throw new Error('detected');
+    };
+    const res = await cli(dir, ['init', '--model-smart', 'p/x'], { detect: never, prompter: scripted([], 1).ui });
+    assert.equal(res.code, 0, res.err);
+    assert.equal(fs.readFileSync(configFile(dir), 'utf8'), before);
+    assert.match(res.out, /init --reconfigure/);
+  });
+});
+
+test('init: bad flags and impossible choices fail before any question or write', async () => {
+  await withDir(async (dir, env) => {
+    const repo = path.join(env.root, 'repo');
+    fs.mkdirSync(repo);
+    initGit(repo);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    commitAll(repo, 'chore: a');
+    const cases: Array<[string, string[], RegExp]> = [
+      [dir, ['--model-fast', 'a&b'], /--model-fast/],
+      [dir, ['--harness', 'codex'], /--harness must be opencode or claude-code/],
+      [dir, ['--mode', 'auto'], /--mode must be cli or session/],
+      [dir, ['--design-tool', ' '], /--design-tool/],
+      [dir, ['--new', '--stack', 'angular'], /Unsupported --stack/],
+      [dir, ['--base', 'a..b'], /not a valid branch name/],
+      [dir, ['--bogus'], /Unknown flag --bogus/],
+      [repo, ['--base', 'nope'], /Base branch "nope" does not exist/],
+    ];
+    for (const [cwd, args, message] of cases) {
+      const before = fs.readdirSync(cwd);
+      const { ui, asked } = scripted();
+      const res = await cli(cwd, ['init', ...args], { prompter: ui });
+      assert.equal(res.code, 1, args.join(' '));
+      assert.match(res.err, message);
+      assert.equal(asked.length, 0);
+      assert.deepEqual(fs.readdirSync(cwd), before);
+    }
+  });
+});
+
+test('init: agents cannot run it', async () => {
+  await withDir(async (dir) => {
+    process.env.DS_FACTORY_AGENT = '1';
+    try {
+      const res = await cli(dir, ['init', '--yes']);
+      assert.equal(res.code, 1);
+      assert.match(res.err, /cannot be run by an agent/);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    } finally {
+      delete process.env.DS_FACTORY_AGENT;
+    }
+  });
 });

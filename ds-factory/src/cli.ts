@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packageRoot } from './core/skills.js';
-import { initProject } from './commands/init.js';
+import { INIT_USAGE, INIT_VALUE_FLAGS, runInit, type SetupDeps } from './commands/setup.js';
 import { runDoctor } from './commands/doctor.js';
 import { createBriefJob } from './commands/brief.js';
 import { listJobs, loadJob, resolveJob } from './core/jobs.js';
@@ -33,7 +33,7 @@ interface CliIO {
 const HELP = `ds-factory — tiny local UI/UX design + front-end changes runtime
 
 Usage:
-  ds-factory init [--new] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]
+  ds-factory init [--new] [--yes]     (guided setup; all flags: ds-factory init --help)
   ds-factory doctor
   ds-factory brief <file> [--title <title>]
   ds-factory run [job|issue]
@@ -75,7 +75,7 @@ Full guide: see the package README.md.
 `;
 
 /** Refused when DS_FACTORY_AGENT is set (see agentEnv). A guard rail, not a sandbox. */
-const HUMAN_COMMANDS = new Set(['approve', 'request-changes', 'feedback', 'redesign', 'retry', 'reject', 'reply', 'dashboard']);
+const HUMAN_COMMANDS = new Set(['init', 'approve', 'request-changes', 'feedback', 'redesign', 'retry', 'reject', 'reply', 'dashboard']);
 
 interface ParsedArgs {
   positionals: string[];
@@ -229,7 +229,11 @@ function taskProgress(repoRoot: string, job: Job): string {
   }
 }
 
-export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts: { keepDashboard?: boolean } = {}): Promise<number> {
+export interface CliDeps extends SetupDeps {
+  keepDashboard?: boolean;
+}
+
+export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts: CliDeps = {}): Promise<number> {
   const io: CliIO = {
     out: ioArg.out ?? ((line) => process.stdout.write(`${line}\n`)),
     err: ioArg.err ?? ((line) => process.stderr.write(`${line}\n`)),
@@ -254,32 +258,12 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
   try {
     switch (command) {
       case 'init': {
-        const parsed = parseArgs(rest, new Set(['--stack', '--delivery', '--base']));
+        const parsed = parseArgs(rest, INIT_VALUE_FLAGS);
         if (parsed.flags['--help'] === true) {
-          io.out('Usage: ds-factory init [--new] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]');
+          io.out(INIT_USAGE);
           return 0;
         }
-        const delivery = parsed.flags['--delivery'];
-        if (typeof delivery === 'string' && !['auto', 'github', 'local'].includes(delivery)) {
-          throw new Error('--delivery must be auto, github or local');
-        }
-        const base = parsed.flags['--base'];
-        const result = initProject(process.cwd(), {
-          new: parsed.flags['--new'] === true,
-          ...(typeof parsed.flags['--stack'] === 'string' ? { stack: parsed.flags['--stack'] } : {}),
-          ...(typeof delivery === 'string' ? { delivery: delivery as 'auto' | 'github' | 'local' } : {}),
-          ...(typeof base === 'string' ? { base } : {}),
-        });
-        io.out(`ds-factory initialized in ${result.repoRoot}`);
-        io.out(`  config: ${result.configCreated ? 'created .ds-factory/config.yaml' : '.ds-factory/config.yaml kept'}`);
-        io.out(`  references: ${result.referencesCreated ? 'created docs/references/README.md' : 'docs/references/README.md kept'}`);
-        io.out(`  briefs: ${result.briefsCreated ? 'created docs/briefs/' : 'docs/briefs/ kept'}`);
-        io.out(`  .gitignore: ${result.gitignoreUpdated.length ? `added ${result.gitignoreUpdated.join(', ')}` : 'already up to date'}`);
-        io.out(`  git: ${result.committed ? 'initial commit created' : 'no commit created'}`);
-        if (result.labels) io.out('  GitHub labels: ready');
-        for (const note of result.notes) io.out(`  - ${note}`);
-        if (result.configCreated) io.out('Next: edit .ds-factory/config.yaml (model ids!), run "ds-factory doctor", and add logo/references to docs/references/.');
-        return 0;
+        return await runInit(process.cwd(), parsed.flags, io.out, cliOpts);
       }
       case 'doctor': {
         const report = runDoctor(process.cwd());
