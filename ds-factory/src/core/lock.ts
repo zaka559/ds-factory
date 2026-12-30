@@ -97,6 +97,15 @@ export function acquireRunLock(repoRoot: string): LockHandle {
   return handle;
 }
 
+/** Read-only: true while a live process holds the run lock. */
+export function isRunActive(repoRoot: string): boolean {
+  try {
+    return isPidAlive((JSON.parse(fs.readFileSync(runLockPath(repoRoot), 'utf8')) as LockData).pid);
+  } catch {
+    return false;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
