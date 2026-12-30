@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { chromium, type Browser, type Page } from 'playwright';
 import { startDashboard } from '../src/dashboard/server.js';
 import { PAGE } from '../src/dashboard/page.js';
 import { createBriefJob } from '../src/commands/brief.js';
 import { acquireRunLock, isRunActive } from '../src/core/lock.js';
 import { jobDir, loadJob, saveJob } from '../src/core/jobs.js';
-import { createFixtureRepo, createTestEnv, SAMPLE_BRIEF, writeOutsideFile } from './helpers.js';
+import { createFixtureRepo, createTestEnv, type TestEnv, SAMPLE_BRIEF, writeOutsideFile } from './helpers.js';
 
 /** Relative luminance of a hex color, 0 (black) to 1 (white). */
 function luminance(hex: string): number {
@@ -99,5 +100,115 @@ test('run lock: a lock left by a dead process is not an active run', () => {
     assert.equal(isRunActive(env.root), false);
   } finally {
     env.cleanup();
+  }
+});
+
+test('dashboard API: one broken job folder does not hide the other jobs', async () => {
+  await withDashboard(async ({ repo, ids, url }) => {
+    const design = path.join(jobDir(repo, ids[0]), 'design', 'T1');
+    fs.mkdirSync(design, { recursive: true });
+    fs.writeFileSync(path.join(design, 'previews'), 'not a folder');
+    const res = await fetch(new URL('/api/jobs', url));
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { jobs: unknown[] }).jobs.length, 2);
+  });
+});
+
+async function withDashboard(fn: (d: { repo: string; ids: string[]; url: string }) => Promise<void>): Promise<void> {
+  const env: TestEnv = createTestEnv('ds-factory-dash-');
+  let handle: Awaited<ReturnType<typeof startDashboard>> | undefined;
+  try {
+    await env.run(async () => {
+      const repo = createFixtureRepo(env, { delivery: 'local' });
+      const ids = ['a', 'b'].map((name) => createBriefJob(repo, writeOutsideFile(env, `${name}.md`, SAMPLE_BRIEF)).id);
+      for (const id of ids) {
+        const tasks = [1, 2].map((n) => ({ id: `T${n}`, title: `Screen ${n}`, goal: 'g', deliverable: 'd', tool: 'pencil', done_when: 'w', app_routes: ['/'] }));
+        fs.writeFileSync(path.join(jobDir(repo, id), 'plan.md'), `# Plan\n\n\`\`\`json\n${JSON.stringify({ tasks })}\n\`\`\`\n`);
+        saveJob(repo, { ...loadJob(repo, id), stage: 'design-review' });
+      }
+      handle = await startDashboard(repo, 0);
+      await fn({ repo, ids, url: handle.url });
+    });
+  } finally {
+    await handle?.close();
+    env.cleanup();
+  }
+}
+
+async function openBrowser(): Promise<Browser | undefined> {
+  for (const channel of [undefined, 'msedge', 'chrome']) {
+    try {
+      return await chromium.launch(channel ? { channel } : {});
+    } catch {
+      /* not installed: try the next one */
+    }
+  }
+  return undefined;
+}
+
+test('dashboard page: typed text survives, and a late answer never touches another job', async (t) => {
+  const browser = await openBrowser();
+  if (!browser) return t.skip('no browser installed');
+  try {
+    await withDashboard(async ({ repo, ids, url }) => {
+      const page: Page = await browser.newPage({ viewport: { width: 1300, height: 1400 } });
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+      await page.goto(url);
+      const open = async (id: string): Promise<void> => {
+        await page.click(`[data-job="${id}"]`);
+        await page.waitForSelector('#message');
+      };
+      const isOpen = (): Promise<boolean> => page.evaluate(() => document.querySelector('dialog')!.open);
+      const [a, b] = ids;
+
+      // Clicks inside the panel, and a selection dragged out of it, keep it open.
+      await open(a);
+      await page.fill('#message', 'Bigger prices');
+      await page.mouse.click(900, 1380);
+      assert.equal(await isOpen(), true, 'a click on empty space in the panel');
+      const box = (await page.locator('#message').boundingBox())!;
+      await page.mouse.move(box.x + 60, box.y + 20);
+      await page.mouse.down();
+      await page.mouse.move(100, box.y + 20);
+      await page.mouse.up();
+      assert.equal(await isOpen(), true, 'a selection dragged out of the panel');
+
+      // A click beside the panel closes it. The text is still there later.
+      await page.mouse.click(100, 700);
+      assert.equal(await isOpen(), false);
+      await open(a);
+      assert.equal(await page.inputValue('#message'), 'Bigger prices');
+
+      // The next task became ready while the text was typed: nothing is sent before the person saw it.
+      saveJob(repo, { ...loadJob(repo, a), taskIndex: 1 });
+      await page.click('[data-act="request-changes"]');
+      await page.waitForFunction(() => document.querySelector('#problem')?.textContent?.includes('moved on'));
+      assert.equal(loadJob(repo, a).stage, 'design-review');
+      assert.equal(await page.inputValue('#message'), 'Bigger prices');
+      assert.match(await page.innerText('#sheet'), /Task 2 of 2: Screen 2/);
+
+      // The answer for job A arrives while job B is open.
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route(`**/api/jobs/${a}/request-changes`, async (route) => {
+        await held;
+        await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"Job is busy"}' });
+      });
+      const sent = page.waitForRequest((req) => req.method() === 'POST');
+      await page.click('[data-act="request-changes"]');
+      await sent;
+      await page.click('[data-close]');
+      await open(b);
+      await page.fill('#message', 'Text for B');
+      release();
+      await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('Job is busy'));
+      assert.equal(await isOpen(), true);
+      assert.equal(await page.inputValue('#message'), 'Text for B');
+      assert.equal(await page.textContent('#problem'), '');
+      assert.deepEqual(errors, []);
+    });
+  } finally {
+    await browser.close();
   }
 });

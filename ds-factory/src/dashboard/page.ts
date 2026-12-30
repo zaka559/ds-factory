@@ -211,6 +211,7 @@ const command = (text) => '<div class="cmd"><code>' + esc(text) + '</code><butto
 
 let jobs = [], running = false, allDone = false, filter = 'all', view = localStorage.getItem('ds-factory-view') === 'list' ? 'list' : 'board';
 let selected = null, detail = null, detailKey = '', activeFile = null;
+const drafts = new Map(); // text that was typed but not sent, per job
 
 async function api(url, options = {}) {
   const headers = {};
@@ -300,19 +301,27 @@ async function openJob(id) {
   selected = id; detail = null; detailKey = ''; activeFile = null;
   $('sheet').innerHTML = '';
   $('sheet').showModal();
-  try { await loadDetail(); } catch (err) { $('sheet').close(); toast(err.message); }
+  try { await loadDetail(); } catch (err) { if (selected === id) $('sheet').close(); toast(err.message); }
 }
 
-/** Never redraws over a message the user is typing. */
+/** What the person decides about. When it changes, typed text may no longer fit. */
+const stepOf = (job) => job.stage + ' ' + job.taskIndex + ' ' + job.round;
+
+/** Redraws the panel, but not while the person types about the step that is shown. */
 async function loadDetail() {
   const id = selected;
   const data = await api('/api/jobs/' + encodeURIComponent(id));
+  if (id !== selected) return;
   const key = JSON.stringify(data);
-  const typing = [...$('sheet').querySelectorAll('textarea')].some((t) => t.value.trim());
-  if (id !== selected || key === detailKey || (typing && data.job.stage === detail?.job.stage)) return;
+  const moved = detail && stepOf(data.job) !== stepOf(detail.job);
+  if (key === detailKey || (drafts.has(id) && detail && !moved)) return;
   detail = data; detailKey = key;
   if (!data.files.includes(activeFile)) activeFile = data.files.includes('plan.md') ? 'plan.md' : data.files[0] || null;
   renderSheet();
+  if ($('message')) {
+    $('message').value = drafts.get(id) || '';
+    if (moved) $('problem').textContent = 'This job moved on. Check that your answer still fits, then send it again.';
+  }
   await loadFile();
 }
 
@@ -359,9 +368,13 @@ function renderSheet() {
 async function loadFile() {
   const viewer = $('viewer'), file = activeFile;
   if (!viewer || !file) return;
-  const res = await fetch('/files/' + encodeURIComponent(selected) + '/' + file.split('/').map(encodeURIComponent).join('/'));
-  const text = await res.text();
-  if (file === activeFile) viewer.textContent = res.ok ? text : 'This document could not be loaded.';
+  viewer.textContent = '';
+  let text = 'This document could not be loaded.';
+  try {
+    const res = await fetch('/files/' + encodeURIComponent(selected) + '/' + file.split('/').map(encodeURIComponent).join('/'));
+    if (res.ok) text = await res.text();
+  } catch { /* the message above says it */ }
+  if (file === activeFile) viewer.textContent = text;
 }
 
 let toastTimer;
@@ -378,19 +391,35 @@ async function act(action) {
   const text = $('message').value.trim();
   if (action !== 'approve' && !text) { $('problem').textContent = 'Write what should change first.'; $('message').focus(); return; }
   if (action === 'approve' && text) { $('problem').textContent = 'You wrote a change request. Send it, or clear the text to approve.'; $('message').focus(); return; }
-  const buttons = $('sheet').querySelectorAll('[data-act]');
-  buttons.forEach((b) => { b.disabled = true; });
+  const id = selected, title = detail.job.title, step = stepOf(detail.job);
+  const shown = () => selected === id; // the person may have opened another job while waiting
+  const lock = (on) => $('sheet').querySelectorAll('[data-act]').forEach((b) => { b.disabled = on; });
+  lock(true);
   try {
-    const res = await api('/api/jobs/' + encodeURIComponent(selected) + '/' + action, { method: 'POST', body: JSON.stringify(action === 'approve' ? { note: '' } : { message: text }) });
-    $('sheet').close();
+    const now = await api('/api/jobs/' + encodeURIComponent(id));
+    if (stepOf(now.job) !== step) { if (shown()) await loadDetail(); return; }
+    const res = await api('/api/jobs/' + encodeURIComponent(id) + '/' + action, { method: 'POST', body: JSON.stringify(action === 'approve' ? { note: '' } : { message: text }) });
+    drafts.delete(id);
+    if (shown()) $('sheet').close();
     toast(res.message);
     await poll();
   } catch (err) {
-    $('problem').textContent = err.message;
-    buttons.forEach((b) => { b.disabled = false; });
+    if (shown() && $('problem')) $('problem').textContent = err.message;
+    else toast(title + ': ' + err.message);
+  } finally {
+    if (shown()) lock(false);
   }
 }
 
+/** The backdrop belongs to the dialog element, so only the position tells it from empty space in the panel. */
+const beside = (e) => e.target === $('sheet') && e.clientX < $('sheet').getBoundingClientRect().left;
+let pressedBeside = false;
+document.addEventListener('pointerdown', (e) => { pressedBeside = beside(e); });
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'message') return;
+  if (e.target.value.trim()) drafts.set(selected, e.target.value);
+  else drafts.delete(selected);
+});
 document.addEventListener('click', (e) => {
   const hit = (name) => e.target.closest('[data-' + name + ']');
   if (hit('job')) openJob(hit('job').dataset.job);
@@ -403,7 +432,7 @@ document.addEventListener('click', (e) => {
     activeFile = hit('file').dataset.file;
     $('sheet').querySelectorAll('[data-file]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.file === activeFile)));
     loadFile();
-  } else if (hit('close') || e.target === $('sheet')) $('sheet').close();
+  } else if (hit('close') || (pressedBeside && beside(e))) $('sheet').close();
 });
 $('sheet').addEventListener('close', () => { if (!$('sheet').open) selected = detail = null; }); // the event is late: another job may be open by now
 $('search').addEventListener('input', render);

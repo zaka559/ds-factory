@@ -75,7 +75,9 @@ function listEdits(config: ProjectConfig, answers: SetupAnswers): Edit[] {
       set(['harnesses', name], undefined, added);
       continue;
     }
-    if (answers.mode !== before.mode) set(['harnesses', name, 'mode'], existing.mode, answers.mode);
+    // The default harness must run in the chosen mode. Another one changes only when the answer changed.
+    const mode = name === answers.defaultHarness ? (existing.mode ?? 'session') : before.mode;
+    if (answers.mode !== mode) set(['harnesses', name, 'mode'], existing.mode, answers.mode);
     for (const alias of ['fast', 'smart', 'vision'] as const) {
       set(['harnesses', name, 'models', alias], existing.models[alias], wanted.models[alias]);
     }

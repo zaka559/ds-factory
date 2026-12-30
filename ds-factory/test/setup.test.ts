@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import YAML from 'yaml';
 import { initProject } from '../src/commands/init.js';
 import { loadConfig, validateConfig } from '../src/core/config.js';
@@ -12,10 +13,11 @@ import { createBriefJob } from '../src/commands/brief.js';
 import { loadJob } from '../src/core/jobs.js';
 import { acquireRunLock } from '../src/core/lock.js';
 import { runDoctor } from '../src/commands/doctor.js';
-import { clackOptions, runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
+import { clackOptions, clackPrompter, runWizard, WizardCancelled, type Choice, type Prompter, type WizardInput } from '../src/setup/wizard.js';
 import type { Detection, HarnessDetection, ModelInfo, SetupAnswers, SetupFlags } from '../src/setup/types.js';
 import { detectConfigured, detectHarness, detectProject, detectSetup, parseClaudeMcp, parseOpencodeMcp, type DetectDeps } from '../src/setup/detect.js';
 import { runCli, type CliDeps } from '../src/cli.js';
+import { spawnCommand } from '../src/adapters/process.js';
 import { commitAll, createTestEnv, gitOk, initGit, type TestEnv } from './helpers.js';
 import { isModelId, joinCatalogue, presetModels, visionCandidates, type Catalogue } from '../src/setup/models.js';
 
@@ -528,6 +530,46 @@ function wizardInput(patch: Partial<WizardInput> = {}): WizardInput {
   };
 }
 
+test('prompts: a search without a match offers to type the id, and never answers undefined', async () => {
+  const search = async (choices: Choice<string>[], keys: string[]): Promise<string> => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
+    const output = Object.assign(new PassThrough(), { isTTY: true, columns: 100, rows: 30 });
+    output.resume();
+    const answer = clackPrompter({ input, output } as never).search({ message: 'Model', choices });
+    for (const key of keys) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      input.write(key);
+    }
+    return answer;
+  };
+  const models = [{ value: 'a/one', label: 'a/one' }, { value: 'a/two', label: 'a/two' }];
+  assert.equal(await search([...models, { value: '', label: 'Type a model id' }], ['nothing-like-it', '\r']), '');
+  assert.equal(await search([...models, { value: '', label: 'Type a model id' }], ['two', '\r']), 'a/two');
+  // Without the "type" choice, Enter is refused until something matches.
+  assert.equal(await search(models, ['x', '\r', '\x7f', 'two', '\r']), 'a/two');
+});
+
+test('detect: a command that leaves a background process behind does not block for ever', async () => {
+  const code = "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { detached: true, stdio: 'inherit', windowsHide: true }); console.log(c.pid); c.unref();";
+  const started = Date.now();
+  const result = await spawnCommand(process.execPath, ['-e', code], { cwd: process.cwd(), timeoutMs: 1500 });
+  try {
+    assert.equal(result.timedOut, true);
+    assert.ok(Date.now() - started < 15_000);
+  } finally {
+    process.kill(Number(result.stdout.trim()));
+  }
+});
+
+test('wizard: reconfigure keeps the design tool and its notes when the harness changes', async () => {
+  const design = { tool: 'Figma', notes: 'my notes' };
+  const input = wizardInput({ keepDesign: true });
+  input.initial = { ...input.initial, design };
+  const answers = await runWizard(input, scripted([[/1\/6 Harness/, 'claude-code']]).ui);
+  assert.equal(answers?.defaultHarness, 'claude-code');
+  assert.deepEqual(answers?.design, design);
+});
+
 test('wizard: accepting every suggestion returns the suggestions', async () => {
   for (const detection of [machine(OPENCODE, CLAUDE), machine(absent(OPENCODE), CLAUDE), machine(absent(OPENCODE), absent(CLAUDE)), machine(withModels(), CLAUDE)]) {
     const input = wizardInput({ detection });
@@ -860,6 +902,17 @@ test('reconfigure: an old config is read, with the smart model as vision model',
   assert.deepEqual(answers.harnesses[0], { name: 'opencode', models: { fast: 'p/f', smart: 'p/s', vision: 'p/s' } });
   assert.deepEqual(answers.design, { tool: 'pen.dev', notes: 'my notes' });
   assert.deepEqual(answers.harnesses.map((h) => h.name), ['opencode', 'claude-code']);
+});
+
+test('reconfigure: the new default harness gets the chosen mode, whatever its own mode was', () => {
+  const mixed = OLD_CONFIG.replace('    command: opencode\n', '    command: opencode\n    mode: cli\n');
+  const answers = answersFromConfig(validateConfig(YAML.parse(mixed)));
+  assert.equal(answers.mode, 'cli');
+  const config = validateConfig(YAML.parse(updateConfigText(mixed, { ...answers, defaultHarness: 'claude-code' })));
+  assert.equal(config.harnesses['claude-code'].mode, 'cli');
+  // A setup mixed by hand is not touched when the answer stays the same.
+  const same = YAML.parse(updateConfigText(mixed, { ...answers, baseBranch: 'dev' }));
+  assert.equal(same.harnesses['claude-code'].mode, undefined);
 });
 
 test('reconfigure: comments, unknown keys and custom values survive', () => {

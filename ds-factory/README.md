@@ -86,7 +86,7 @@ npx ds-factory init --reconfigure
 npx ds-factory init --reconfigure --yes --model-smart opencode/some-model
 ```
 
-You see the changed lines before they are written. Comments and your own keys are kept. Existing jobs keep the config they were created with.
+You see the changed lines before they are written (with `--yes`, they are printed after). Comments and your own keys are kept. Only comments inside a list that you change are lost. Existing jobs keep the config they were created with.
 
 You can also edit `.ds-factory/config.yaml` yourself. Agents cannot change it.
 

@@ -176,6 +176,7 @@ async function reconfigure(root: string, flags: Flags, setupFlags: SetupFlags, o
         flags: setupFlags,
         initial: answers,
         askRules: false,
+        keepDesign: true,
         gitAuthorSet: gitIdentity(root) === 'set',
         githubProblems: () => githubProblems(root),
         validateBase: (name) => baseProblem(root, name),

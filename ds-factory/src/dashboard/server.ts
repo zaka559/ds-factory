@@ -69,6 +69,12 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
   } catch {
     /* plan not valid yet */
   }
+  let cover: string | undefined;
+  try {
+    cover = coverOf(designPreviews(repoRoot, job.id), job.taskIndex);
+  } catch {
+    /* one unreadable design folder must not hide the other jobs */
+  }
   return {
     id: job.id,
     title: job.title,
@@ -83,7 +89,7 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
     prUrl: job.prUrl,
     updatedAt: job.updatedAt,
     question: job.question,
-    cover: coverOf(designPreviews(repoRoot, job.id), job.taskIndex),
+    cover,
   };
 }
 

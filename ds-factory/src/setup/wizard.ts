@@ -1,3 +1,4 @@
+import type { Readable, Writable } from 'node:stream';
 import * as clack from '@clack/prompts';
 import type { ProjectSection } from '../core/types.js';
 import {
@@ -37,6 +38,8 @@ export interface WizardInput {
   initial: SetupAnswers;
   /** false when docs/rules.md exists, because it is never changed. */
   askRules: boolean;
+  /** Reconfigure: the design tool in the config is the person's own choice, so a new harness does not replace it. */
+  keepDesign?: boolean;
   gitAuthorSet: boolean;
   githubProblems(): string[];
   /** Returns the problem, or undefined when the branch can be used. */
@@ -49,7 +52,7 @@ export function clackOptions<T extends string>(choices: Choice<T>[]): Array<{ va
   return choices.map((c) => ({ value: c.value, label: c.hint ? `${c.label}: ${c.hint}` : c.label }));
 }
 
-export function clackPrompter(): Prompter {
+export function clackPrompter(io: { input?: Readable; output?: Writable } = {}): Prompter {
   const answered = <T>(value: T | symbol): T => {
     if (clack.isCancel(value)) throw new WizardCancelled();
     return value as T;
@@ -57,22 +60,34 @@ export function clackPrompter(): Prompter {
   return {
     async select<T extends string>(o: { message: string; choices: Choice<T>[]; initial?: T }): Promise<T> {
       const options = clackOptions(o.choices);
-      return answered(await clack.select<string>({ message: o.message, options, initialValue: o.initial })) as T;
+      return answered(await clack.select<string>({ ...io, message: o.message, options, initialValue: o.initial })) as T;
     },
     async search<T extends string>(o: { message: string; choices: Choice<T>[]; initial?: T }): Promise<T> {
       const options = clackOptions(o.choices);
-      return answered(await clack.autocomplete<string>({ message: o.message, options, initialValue: o.initial, maxItems: 10 })) as T;
+      const picked = await clack.autocomplete<string>({
+        ...io,
+        message: o.message,
+        options,
+        initialValue: o.initial,
+        maxItems: 10,
+        // "Type a model id" stays visible, because an id that is not listed is the reason to choose it.
+        filter: (text, option) => option.value === TYPED || `${option.label ?? ''} ${option.value}`.toLowerCase().includes(text.trim().toLowerCase()),
+        // Without a match clack would answer undefined.
+        validate: (value) => (value === undefined ? 'Nothing matches. Change the search text.' : undefined),
+      });
+      return answered(picked) as T;
     },
     async text(o) {
       const validate = o.validate;
       const value = await clack.text({
+        ...io,
         message: o.message,
         initialValue: o.initial,
         ...(validate ? { validate: (v: string | undefined) => validate(v ?? '') } : {}),
       });
       return answered<string>(value) ?? '';
     },
-    note: (message, title) => clack.note(message, title),
+    note: (message, title) => clack.note(message, title, io),
   };
 }
 
@@ -125,7 +140,7 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
       const changed = next !== draft.defaultHarness;
       draft.harnesses = names.map((name): HarnessAnswers => kept.get(name) ?? { name, models: { ...recommendedModels(detected(name)) } });
       draft.defaultHarness = next;
-      if (changed && !flags.designTool) draft.design = designFor(recommendedDesignTool(detected(next).mcp));
+      if (changed && !flags.designTool && !input.keepDesign) draft.design = designFor(recommendedDesignTool(detected(next).mcp));
     },
 
     async mode(flags) {

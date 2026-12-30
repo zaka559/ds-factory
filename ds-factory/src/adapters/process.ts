@@ -93,6 +93,8 @@ export function killTree(child: ChildProcess): void {
   }
 }
 
+const KILL_GRACE_MS = 2000;
+
 export function spawnCommand(command: string, args: string[], opts: ProcessOptions): Promise<ProcessResult> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
@@ -156,6 +158,13 @@ export function spawnCommand(command: string, args: string[], opts: ProcessOptio
       timer = setTimeout(() => {
         timedOut = true;
         killTree(child);
+        // "close" never comes when a background process still holds the output of a command that has ended.
+        timer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          child.unref();
+          finish(child.exitCode, child.signalCode);
+        }, KILL_GRACE_MS);
       }, opts.timeoutMs);
     }
   });
