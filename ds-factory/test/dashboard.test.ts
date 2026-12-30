@@ -231,22 +231,25 @@ test('dashboard page: the copy button is an icon with a name, the active view is
       assert.equal(await color('[data-view="board"]'), 'rgb(255, 255, 255)');
       assert.equal(await color('[data-view="list"]'), 'rgba(0, 0, 0, 0)');
 
-      // The tabs sit above the board. They filter it, and hide columns without a match.
+      // Title, search, filter and view share one line above the board.
       const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
-      const tabs = await box('#nav');
-      const board = await box('.board');
-      assert.ok(tabs.y + tabs.height <= board.y, 'tabs above the board');
-      assert.ok(board.x <= 1, 'board starts at the left edge');
-      assert.deepEqual(await page.locator('[data-filter]').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.filter)), ['all', 'you', 'agents']);
+      const oneLine = async (...selectors: string[]): Promise<void> => {
+        const middles = await Promise.all(selectors.map(async (s) => { const b = await box(s); return b.y + b.height / 2; }));
+        assert.ok(Math.max(...middles) - Math.min(...middles) <= 3, `one line: ${selectors.join(', ')} (${middles.join(', ')})`);
+      };
+      await oneLine('h1', '#search', '#filter', '[data-view="board"]');
+      assert.equal(await page.locator('header [data-copy]').count(), 0);
+      assert.ok((await box('.board')).x <= 1, 'board starts at the left edge');
+      assert.deepEqual(await page.locator('#filter option').allTextContents(), ['All jobs (2)', 'Needs you (2)', 'With agents (0)']);
       const mark = await box('.col:first-child .col-head i');
       assert.equal(mark.width, mark.height, 'the column color is a square');
-      await page.click('[data-filter="agents"]');
+      await page.selectOption('#filter', 'agents');
       assert.match(await page.innerText('#main'), /The agents have no jobs right now/);
       await page.fill('#search', ids[1]);
-      await page.click('[data-filter="you"]');
+      await page.selectOption('#filter', 'you');
       assert.equal(await page.locator('.col').count(), 1);
       await page.fill('#search', '');
-      await page.click('[data-filter="all"]');
+      await page.selectOption('#filter', 'all');
       assert.equal(await page.locator('.col').count(), 6);
 
       await page.click(`[data-job="${ids[1]}"]`);
@@ -257,6 +260,13 @@ test('dashboard page: the copy button is an icon with a name, the active view is
         const p = document.getElementById('sheet')!.getBoundingClientRect();
         return p.top === 0 && p.right === window.innerWidth && p.bottom === window.innerHeight;
       }, undefined, { timeout: 5000 });
+      await oneLine('#sheet-title', '.sheet-top .tag', '.sheet-top .close');
+      // A long title is shortened; the status and job number never are.
+      const widths = () => page.locator('.facts > *').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+      const full = await widths();
+      await page.locator('#sheet-title').evaluate((el) => { el.textContent = 'A very long title '.repeat(12); });
+      await oneLine('#sheet-title', '.sheet-top .tag', '.sheet-top .close');
+      assert.deepEqual(await widths(), full);
       await page.keyboard.press('Escape');
       await page.click(`[data-job="${ids[0]}"]`);
       const copy = page.getByRole('button', { name: 'Copy command' });
