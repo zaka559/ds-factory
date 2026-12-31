@@ -494,7 +494,7 @@ test('summaries: detection and answers name what matters', () => {
   assert.match(found, /Claude Code not found/);
   assert.match(describeDetection(machine({ ...OPENCODE, models: [], mcp: undefined }, CLAUDE)).join('\n'), /models could not be listed, MCP servers could not be checked/);
   const text = summarizeAnswers(answersWith(CLAUDE_ANSWERS));
-  for (const part of ['opus', 'haiku', '--permission-mode auto', 'Pencil', 'local', 'npm run lint']) assert.ok(text.includes(part), part);
+  for (const part of ['opus', 'haiku', '--permission-mode auto', 'Penpot', 'local', 'npm run lint']) assert.ok(text.includes(part), part);
 });
 
 // ---------------------------------------------------------------------------
