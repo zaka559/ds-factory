@@ -6,9 +6,9 @@ import { packageRoot } from './core/skills.js';
 import { INIT_USAGE, INIT_VALUE_FLAGS, detectForDoctor, runInit, type SetupDeps } from './commands/setup.js';
 import { runDoctor } from './commands/doctor.js';
 import { createBriefJob } from './commands/brief.js';
-import { listJobs, loadJob, resolveJob } from './core/jobs.js';
+import { jobType, listJobs, loadJob, resolveJob } from './core/jobs.js';
 import { isGitRepo, repoRootOf } from './core/git.js';
-import { parsePlan } from './core/contracts.js';
+import { parseJobType, parsePlan } from './core/contracts.js';
 import { runFactory } from './core/engine.js';
 import { JOBS_REL } from './core/config.js';
 import {
@@ -23,7 +23,7 @@ import {
 import { startDashboard } from './dashboard/server.js';
 import { writeHandoff } from './commands/handoff.js';
 import { migrateLayout } from './commands/migrate-layout.js';
-import { TERMINAL_STAGES, type Job } from './core/types.js';
+import { TERMINAL_STAGES, type Job, type JobType } from './core/types.js';
 
 interface CliIO {
   out: (line: string) => void;
@@ -36,13 +36,13 @@ Usage:
   ds-factory init [--new] [--yes]     (guided setup; all flags: ds-factory init --help)
   ds-factory init --reconfigure       (change harness, models, design tool, ...)
   ds-factory doctor
-  ds-factory brief <file> [--title <title>]
+  ds-factory brief <file> [--title <title>] [--type design|develop]
   ds-factory run [job|issue]
   ds-factory status [job] [--json]
   ds-factory approve <job> [--note "..."]
-  ds-factory request-changes <job> -m "..."
+  ds-factory request-changes <job> -m "..." [--type design|develop]
   ds-factory feedback <job> -m "..."
-  ds-factory redesign <job> -m "..."
+  ds-factory redesign <job> -m "..." [--type design|develop]
   ds-factory retry <job>
   ds-factory reject <job> -m "..."
   ds-factory reply <job> -m "..."
@@ -55,6 +55,11 @@ Human checkpoints:
   Approve the plan at plan-review, then approve each design task at design-review.
   The last task approval is design sign-off. Approvals work only through this CLI
   or the local dashboard, never through GitHub comments.
+
+Job types:
+  design   the look has to be decided: plan -> design tasks -> build
+  develop  the look is decided or not affected: plan -> build, no design step
+  Without --type, intake suggests one. You see it at plan-review and can change it there.
 
 Job references:
   <job> can be a full id (0001-my-feature), a unique id prefix, or a GitHub issue number.
@@ -151,6 +156,23 @@ function requireMessage(parsed: ParsedArgs): string {
   return msg;
 }
 
+function typeFlag(parsed: ParsedArgs): JobType | undefined {
+  const value = parsed.flags['--type'];
+  return value === undefined ? undefined : parseJobType(value);
+}
+
+function typeLines(job: Job): string[] {
+  if (!job.type && ['intake', 'needs-info'].includes(job.stage)) return ['  type: not decided yet (intake suggests one)'];
+  const type = jobType(job);
+  const by = job.typeBy === 'you' ? ' (chosen by you)' : job.typeBy === 'intake' ? ` (suggested by intake${job.typeReason ? `: ${job.typeReason}` : ''})` : '';
+  const lines = [`  type: ${type}${by}`];
+  if (job.stage === 'plan-review') {
+    const other: JobType = type === 'develop' ? 'design' : 'develop';
+    lines.push(`        ${type === 'develop' ? 'No design step.' : 'With design steps.'} To change: ds-factory request-changes ${job.id} --type ${other}`);
+  }
+  return lines;
+}
+
 function repoRootForStatus(cwd: string): string {
   if (!isGitRepo(cwd)) throw new Error('Not inside a git repository. Run "ds-factory init" first.');
   return repoRootOf(cwd);
@@ -194,6 +216,7 @@ function printStatus(job: Job): string[] {
   const lines: string[] = [];
   lines.push(`${job.id} — ${job.title}`);
   lines.push(`  stage: ${job.stage} (round ${job.round})`);
+  lines.push(...typeLines(job));
   lines.push(`  source: ${job.source}${job.issue !== undefined ? ` #${job.issue}` : ''}  delivery: ${job.deliveryMode}`);
   lines.push(`  branch: ${job.branch}  worktree: ${job.worktree}`);
   if (job.scope) lines.push(`  scope: ${job.scope}`);
@@ -220,6 +243,7 @@ function printStatus(job: Job): string[] {
 }
 
 function taskProgress(repoRoot: string, job: Job): string {
+  if (jobType(job) === 'develop') return ''; // only design tasks are approved one by one
   try {
     const planFile = path.join(repoRoot, JOBS_REL, job.id, 'plan.md');
     if (!fs.existsSync(planFile)) return '';
@@ -273,10 +297,10 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         return report.ok ? 0 : 1;
       }
       case 'brief': {
-        const parsed = parseArgs(rest, new Set(['--title']));
+        const parsed = parseArgs(rest, new Set(['--title', '--type']));
         const file = requirePositional(parsed, 0, 'brief file');
         const title = parsed.flags['--title'];
-        const job = createBriefJob(process.cwd(), file, typeof title === 'string' ? title : undefined);
+        const job = createBriefJob(process.cwd(), file, typeof title === 'string' ? title : undefined, typeFlag(parsed));
         io.out(`Created job ${job.id} — ${job.title} (delivery: ${job.deliveryMode})`);
         io.out(`Next: ds-factory run ${job.id}`);
         return 0;
@@ -323,7 +347,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         for (const job of jobs) {
           const progress = taskProgress(root, job);
           io.out(
-            `${job.id}  [${job.stage}]  round ${job.round}${progress ? `  ${progress}` : ''}  ${job.title}${job.reason ? `  (${job.reason})` : ''}`,
+            `${job.id}  [${job.stage}]  ${job.type ? `${job.type}  ` : ''}round ${job.round}${progress ? `  ${progress}` : ''}  ${job.title}${job.reason ? `  (${job.reason})` : ''}`,
           );
         }
         return 0;
@@ -341,9 +365,11 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         return 0;
       }
       case 'request-changes': {
-        const parsed = parseArgs(rest, new Set(['--message']));
+        const parsed = parseArgs(rest, new Set(['--message', '--type']));
         const query = requirePositional(parsed, 0, 'job id');
-        const res = await requestChanges(process.cwd(), query, requireMessage(parsed));
+        const type = typeFlag(parsed);
+        const message = type && parsed.flags['--message'] === undefined ? '' : requireMessage(parsed);
+        const res = await requestChanges(process.cwd(), query, message, type);
         io.out(res.message);
         return 0;
       }
@@ -355,9 +381,9 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         return 0;
       }
       case 'redesign': {
-        const parsed = parseArgs(rest, new Set(['--message']));
+        const parsed = parseArgs(rest, new Set(['--message', '--type']));
         const query = requirePositional(parsed, 0, 'job id');
-        const res = await redesignJob(process.cwd(), query, requireMessage(parsed));
+        const res = await redesignJob(process.cwd(), query, requireMessage(parsed), typeFlag(parsed));
         io.out(res.message);
         return 0;
       }

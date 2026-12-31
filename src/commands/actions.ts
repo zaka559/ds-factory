@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Job, PlanTask, Stage } from '../core/types.js';
-import { jobDir, loadJob, resolveJob, saveJob } from '../core/jobs.js';
+import type { Job, JobType, PlanTask, Stage } from '../core/types.js';
+import { jobDir, jobType, loadJob, resolveJob, saveJob } from '../core/jobs.js';
 import { ensureDir, writeFileAtomic, writeJsonAtomic } from '../core/fs.js';
 import { removeWorktree, repoRootOf } from '../core/git.js';
 import { withJobLockAsync } from '../core/lock.js';
@@ -126,6 +126,14 @@ export async function approveJob(cwd: string, query: string, opts: ApproveOption
       job.taskApprovals = {};
       delete job.designHash;
       const prev = job.stage;
+      if (jobType(job) === 'develop') {
+        finish(repoRoot, job, prev, 'spec');
+        ghComment(repoRoot, job, `ds-factory plan approved locally (hash \`${hash.slice(0, 12)}\`, ${tasks.length} task(s)).`);
+        return {
+          job,
+          message: `Approved plan for ${job.id} (${tasks.length} task(s), hash ${hash.slice(0, 12)}). Run "ds-factory run" to write the spec, build, gate, review and deliver.`,
+        };
+      }
       finish(repoRoot, job, prev, 'design');
       ghComment(repoRoot, job, `ds-factory plan approved locally (hash \`${hash.slice(0, 12)}\`, ${tasks.length} design task(s)).`);
       return {
@@ -194,18 +202,28 @@ export async function approveJob(cwd: string, query: string, opts: ApproveOption
   });
 }
 
-/** Request changes on the plan or the current design task. */
-export async function requestChanges(cwd: string, query: string, message: string): Promise<ActionResult> {
+function setType(job: Job, type: JobType): void {
+  job.type = type;
+  job.typeBy = 'you';
+  delete job.typeReason;
+}
+
+/** Request changes on the plan or the current design task. A new job type needs a new plan. */
+export async function requestChanges(cwd: string, query: string, message: string, type?: JobType): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
-  if (!message.trim()) throw new Error('A change request message is required (-m "...")');
+  if (!message.trim() && !type) throw new Error('A change request message is required (-m "...")');
   return withJobLockAsync(dir, async () => {
     const job = loadJob(repoRoot, target.id);
-    requireStage(job, ['plan-review', 'design-review'], 'request changes');
+    requireStage(job, type ? ['plan-review'] : ['plan-review', 'design-review'], type ? 'change the type' : 'request changes');
     if (job.stage === 'plan-review') {
+      const old = jobType(job);
+      if (type === old && !message.trim()) throw new Error(`Job ${job.id} is already a ${type} job.`);
       const { name } = nextNumbered(dir, 'feedback');
-      writeFileAtomic(path.join(dir, name), `## Summary\n- Human requested changes to the plan\n\n${message.trim()}\n`);
+      const change = type && type !== old ? `- Human changed the job type from ${old} to ${type}, so the plan must be written again for that type\n` : '';
+      writeFileAtomic(path.join(dir, name), `## Summary\n- Human requested changes to the plan\n${change}\n${message.trim()}\n`);
+      if (type) setType(job, type);
       const prev = job.stage;
       delete job.planHash;
       finish(repoRoot, job, prev, 'plan');
@@ -236,9 +254,9 @@ export async function feedbackJob(cwd: string, query: string, message: string): 
   return withJobLockAsync(dir, async () => {
     const job = loadJob(repoRoot, target.id);
     requireStage(job, ['needs-human'], 'send feedback');
-    if (!job.designHash) {
+    if (jobType(job) === 'develop' ? !job.planHash : !job.designHash) {
       throw new Error(
-        `Cannot send feedback: the design of ${job.id} is not signed off, so there is nothing to rebuild. Use "ds-factory ${job.resumeStage ? 'retry' : 'redesign'}" instead.`,
+        `Cannot send feedback: the ${jobType(job) === 'develop' ? 'plan of ' + job.id + ' is not approved' : 'design of ' + job.id + ' is not signed off'}, so there is nothing to rebuild. Use "ds-factory ${job.resumeStage ? 'retry' : 'redesign'}" instead.`,
       );
     }
     const { name } = nextNumbered(dir, 'feedback');
@@ -277,7 +295,7 @@ export async function retryJob(cwd: string, query: string): Promise<ActionResult
 }
 
 /** Archive design, spec and plan; clear approvals and rounds; return to plan. */
-export async function redesignJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+export async function redesignJob(cwd: string, query: string, message: string, type?: JobType): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -297,6 +315,7 @@ export async function redesignJob(cwd: string, query: string, message: string): 
       `## Summary\n- Human requested a redesign; previous design, spec and plan archived under archive/${n}/\n- All plan and task approvals cleared; rounds reset\n\n${message.trim()}\n`,
     );
     job.redesignCount = n;
+    if (type) setType(job, type);
     delete job.planHash;
     delete job.designHash;
     job.taskApprovals = {};

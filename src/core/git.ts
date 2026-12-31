@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir } from './fs.js';
+import { sha256File } from './hash.js';
 import { WORKTREES_REL } from './config.js';
 import type { ProjectConfig } from './types.js';
 
@@ -151,10 +152,57 @@ export function removeWorktree(repoRoot: string, worktreeRel: string, branch: st
   git(repoRoot, ['branch', '-D', branch], { allowFail: true });
 }
 
-export function worktreeSnapshot(cwd: string): string {
-  const head = gitOut(cwd, ['rev-parse', 'HEAD'], { allowFail: true });
-  const status = gitOut(cwd, ['status', '--porcelain']);
-  return `${head}\n${status}`;
+export interface TreeState {
+  head: string;
+  branch: string;
+  /** Path of every changed or new file, with a hash of its content. Files that git ignores are left out. */
+  files: Record<string, string>;
+}
+
+function contentOf(file: string): string {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return 'deleted';
+  if (stat.isSymbolicLink()) return `symlink:${fs.readlinkSync(file)}`;
+  return stat.isFile() ? sha256File(file) : 'folder';
+}
+
+/** Compared by content: "git status" alone looks the same after a second edit of a changed file. */
+export function treeState(cwd: string): TreeState {
+  const files: Record<string, string> = {};
+  // No optional locks: the person may be using git in the same folder.
+  const status = git(cwd, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']).stdout;
+  for (const entry of status.split('\0')) {
+    if (entry) files[entry.slice(3)] = contentOf(path.join(cwd, entry.slice(3)));
+  }
+  return {
+    head: gitOut(cwd, ['rev-parse', 'HEAD'], { allowFail: true }),
+    branch: gitOut(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true }),
+    files,
+  };
+}
+
+export function sameTree(a: TreeState, b: TreeState): boolean {
+  const paths = new Set([...Object.keys(a.files), ...Object.keys(b.files)]);
+  return a.head === b.head && a.branch === b.branch && [...paths].every((p) => a.files[p] === b.files[p]);
+}
+
+/**
+ * Save everything that differs from a commit as a patch, then return a job worktree to that commit.
+ * Files that git ignores stay. Throws before anything is lost when it cannot do this safely.
+ */
+export function restoreWorktree(cwd: string, to: { head: string; branch: string }, patchFile: string): void {
+  const [gitDir, commonDir] = ['--git-dir', '--git-common-dir'].map((flag) => path.resolve(cwd, gitOut(cwd, ['rev-parse', flag])));
+  if (gitDir === commonDir) throw new Error('refusing to restore the main checkout');
+  const branch = currentBranch(cwd);
+  if (branch !== to.branch) throw new Error(`the worktree is on "${branch}", not on "${to.branch}"`);
+  ensureDir(path.dirname(patchFile));
+  git(cwd, ['add', '-A']);
+  git(cwd, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-color', `--output=${path.resolve(patchFile)}`, to.head]);
+  if (!fs.existsSync(patchFile)) throw new Error('the changes could not be saved');
+  git(cwd, ['reset', '--hard', to.head]);
+  git(cwd, ['clean', '-fd']);
+  const left = Object.keys(treeState(cwd).files);
+  if (left.length > 0) throw new Error(`these files could not be removed: ${left.join(', ')}`);
 }
 
 export function headSha(cwd: string): string {

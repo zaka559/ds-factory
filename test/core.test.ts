@@ -377,8 +377,8 @@ test('skills: pins verify, tampering fails, role mapping and prompt injection', 
   const pins = verifySkillPins();
   assert.equal(pins.ok, true, pins.errors.join('; '));
   assert.deepEqual(skillsForRole('intake'), []);
-  assert.deepEqual(skillsForRole('planner'), ['ui-research']);
-  assert.deepEqual(skillsForRole('designer'), ['frontend-design', 'emil-design-eng']);
+  assert.deepEqual(skillsForRole('planner'), []);
+  assert.deepEqual(skillsForRole('designer'), ['ui-research', 'frontend-design', 'emil-design-eng']);
   assert.deepEqual(skillsForRole('builder'), ['frontend-ui-engineering']);
   assert.deepEqual(skillsForRole('builder', { react: true }), ['frontend-ui-engineering', 'vercel-react-best-practices']);
   assert.deepEqual(skillsForRole('reviewer-design'), ['web-design-guidelines', 'accessibility']);
@@ -414,8 +414,8 @@ test('skills: pins verify, tampering fails, role mapping and prompt injection', 
   // prepareRoleSkills copies into the job folder; prompts include the skill text.
   const jobDir = tmpDir();
   try {
-    const prepared = prepareRoleSkills('planner', jobDir);
-    assert.equal(prepared.length, 1);
+    const prepared = prepareRoleSkills('designer', jobDir);
+    assert.equal(prepared.length, 3);
     assert.equal(prepared[0].name, 'ui-research');
     assert.ok(fs.existsSync(path.join(jobDir, 'skills', 'ui-research', 'SKILL.md')));
     assert.ok(prepared[0].text.includes('ui-research') || prepared[0].text.length > 100);

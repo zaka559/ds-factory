@@ -5,7 +5,7 @@ import { createJob, jobDir, nextJobId, worktreePath } from '../core/jobs.js';
 import { gitOut, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { writeFileAtomic } from '../core/fs.js';
 import { githubProblems, resolveDeliveryMode } from '../sources/github.js';
-import type { Job } from '../core/types.js';
+import type { Job, JobType } from '../core/types.js';
 
 function titleFromContent(content: string, fallback: string): string {
   for (const raw of content.split(/\r?\n/)) {
@@ -18,7 +18,7 @@ function titleFromContent(content: string, fallback: string): string {
 }
 
 /** Create a local job from a brief file. Returns the new job. */
-export function createBriefJob(cwd: string, file: string, title?: string): Job {
+export function createBriefJob(cwd: string, file: string, title?: string, type?: JobType): Job {
   if (!isGitRepo(cwd)) throw new Error('Not inside a git repository. Run "ds-factory init" first.');
   const repoRoot = repoRootOf(cwd);
   const config = loadConfig(repoRoot);
@@ -49,6 +49,7 @@ export function createBriefJob(cwd: string, file: string, title?: string): Job {
     branch: `ds-factory/${id}`,
     config,
     deliveryMode,
+    ...(type ? { type } : {}),
   });
   writeFileAtomic(path.join(jobDir(repoRoot, job.id), 'brief.md'), content);
   return job;

@@ -97,13 +97,22 @@ export function acquireRunLock(repoRoot: string): LockHandle {
   return handle;
 }
 
-/** Read-only: true while a live process holds the run lock. */
-export function isRunActive(repoRoot: string): boolean {
+/** Read-only: true while a live process holds the lock. */
+function isHeld(lockPath: string): boolean {
   try {
-    return isPidAlive((JSON.parse(fs.readFileSync(runLockPath(repoRoot), 'utf8')) as LockData).pid);
+    return isPidAlive((JSON.parse(fs.readFileSync(lockPath, 'utf8')) as LockData).pid);
   } catch {
     return false;
   }
+}
+
+export function isRunActive(repoRoot: string): boolean {
+  return isHeld(runLockPath(repoRoot));
+}
+
+/** True while a run, or a decision of the person, works on this job. */
+export function isJobLocked(jobDir: string): boolean {
+  return isHeld(path.join(jobDir, '.lock'));
 }
 
 function sleep(ms: number): Promise<void> {

@@ -4,7 +4,8 @@ import type { Detection, HarnessDetection, HarnessName, McpServer, ModelChoice, 
 
 export const HARNESS_LABELS: Record<HarnessName, string> = { opencode: 'OpenCode', 'claude-code': 'Claude Code' };
 export const CLAUDE_MODELS: ModelChoice = { fast: 'haiku', smart: 'opus', vision: 'opus' };
-export const KNOWN_DESIGN_TOOLS = ['Pencil (pen.dev)', 'Figma', 'Penpot'];
+/** In order of preference: the first connected one is recommended, and the first of all when none is. */
+export const KNOWN_DESIGN_TOOLS = ['Penpot', 'Pencil (pen.dev)', 'Figma'];
 export const NOT_CONNECTED = 'Design tasks will stop until it is connected.';
 
 export function isPlaceholder(id: string): boolean {
@@ -40,6 +41,39 @@ export function recommendedDesignTool(mcp: McpServer[] | undefined): string {
   return KNOWN_DESIGN_TOOLS.find((tool) => designConnected(tool, mcp)) ?? KNOWN_DESIGN_TOOLS[0];
 }
 
+/** "Pencil (pen.dev)" is `--design-tool pencil`. */
+const flagValue = (tool: string): string => tool.toLowerCase().split(' ')[0];
+
+/** Connected ones first, because those work without more setup. */
+export function connectedFirst(tools: string[], mcp: McpServer[] | undefined): string[] {
+  return [...tools].sort((a, b) => Number(designConnected(b, mcp) ?? false) - Number(designConnected(a, mcp) ?? false));
+}
+
+export function connectionState(tool: string, mcp: McpServer[] | undefined): string {
+  const connected = designConnected(tool, mcp);
+  return connected === undefined ? 'could not be checked' : connected ? 'connected' : 'not connected';
+}
+
+/** What init would ask in a terminal and no flag has answered, one line per flag. */
+export function openQuestions(detection: Detection, flags: SetupFlags, answers: SetupAnswers): string[] {
+  const { mcp } = detection.harnesses.find((h) => h.name === answers.defaultHarness) ?? {};
+  const { models } = answers.harnesses[0];
+  const open: Array<[string, string]> = [];
+  if (!flags.harness && detection.harnesses.filter((h) => h.installed).length !== 1) {
+    open.push(['--harness', detection.harnesses.map((h) => `${h.name} (${h.installed ? 'installed' : 'not installed'})`).join(', ')]);
+  }
+  if (!flags.mode) open.push(['--mode', 'cli (ds-factory runs the agents unattended), session (you run them in your chat)']);
+  for (const [alias, given] of [['fast', flags.modelFast], ['smart', flags.modelSmart], ['vision', flags.modelVision]] as const) {
+    if (!given) open.push([`--model-${alias}`, isPlaceholder(models[alias]) ? 'no suitable model was found, so pass an id' : `recommended: ${models[alias]}`]);
+  }
+  if (!flags.designTool) {
+    open.push(['--design-tool', connectedFirst(KNOWN_DESIGN_TOOLS, mcp).map((tool) => `${flagValue(tool)} (${connectionState(tool, mcp)})`).join(', ')]);
+  }
+  if (!flags.delivery) open.push(['--delivery', 'local (recommended), github']);
+  if (!flags.base) open.push(['--base', 'auto (recommended), or a branch name']);
+  return open.map(([flag, choices]) => `${flag.padEnd(16)}${choices}`);
+}
+
 export function recommendedAnswers(detection: Detection, flags: SetupFlags): { answers: SetupAnswers; warnings: string[] } {
   const warnings: string[] = [];
   const name = flags.harness ?? detection.harnesses.find((h) => h.installed)?.name ?? 'opencode';
@@ -60,6 +94,9 @@ export function recommendedAnswers(detection: Detection, flags: SetupFlags): { a
     const state = harness.mcp ? 'is not connected' : 'could not be checked';
     warnings.push(`${design.tool} ${state} in ${HARNESS_LABELS[name]}. ${NOT_CONNECTED}`);
   }
+
+  const others = flags.designTool ? [] : KNOWN_DESIGN_TOOLS.filter((tool) => tool !== design.tool && designConnected(tool, harness.mcp));
+  for (const tool of others) warnings.push(`${tool} is also connected. To use it, pass --design-tool ${flagValue(tool)}.`);
 
   return {
     answers: {

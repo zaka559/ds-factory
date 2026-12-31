@@ -43,7 +43,7 @@ export function defaultAnswers(project: ProjectSection): SetupAnswers {
     harnesses: [{ name: 'opencode', models: PLACEHOLDER_MODELS }],
     defaultHarness: 'opencode',
     mode: 'cli',
-    design: designFor('pencil'),
+    design: designFor('penpot'),
     project,
     rules: {},
     delivery: 'local',
@@ -87,7 +87,8 @@ export function renderConfig(answers: SetupAnswers): string {
   lines.push('# mode: cli     = ds-factory runs the harness itself. Agents run unattended, as your user account.');
   lines.push('#   opencode    -> `opencode run --format json --auto --model <id> ...`');
   lines.push('#   claude-code -> `claude -p --output-format json --model <id> <extra_args>`');
-  lines.push('# mode: session = you produce each artifact in your own chat. The model of that chat does the work; the ids below are not used.');
+  lines.push('# mode: session = each role gets a new chat window that you watch. The model of that chat does the work; the ids below are not used.');
+  lines.push('#   To open the chats yourself, add `session: { open: false }` to the harness.');
   lines.push('# models map aliases (fast/smart/vision or any name you use in roles) to real model ids.');
   lines.push(`default_harness: ${answers.defaultHarness}`);
   lines.push('harnesses:');

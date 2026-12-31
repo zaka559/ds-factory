@@ -5,7 +5,7 @@ import { writeFileAtomic } from '../core/fs.js';
 import { acquireRunLock } from '../core/lock.js';
 import { gitIdentity, isGitRepo, repoRootOf } from '../core/git.js';
 import { githubProblems } from '../sources/github.js';
-import { describeDetection, recommendedAnswers, recommendedModels, summarizeAnswers } from '../setup/answers.js';
+import { describeDetection, openQuestions, recommendedAnswers, recommendedModels, summarizeAnswers } from '../setup/answers.js';
 import { detectConfigured, detectSetup } from '../setup/detect.js';
 import { isModelId } from '../setup/models.js';
 import { answersFromConfig, diffLines, updateConfigText } from '../setup/reconfigure.js';
@@ -142,6 +142,17 @@ export async function runInit(cwd: string, flags: Flags, out: Out, deps: SetupDe
     }
     answers = chosen;
   } else {
+    // Accepting recommendations is a decision too, so it needs --yes.
+    const open = flags['--yes'] ? [] : openQuestions(detection, setupFlags, answers);
+    if (open.length > 0) {
+      out('');
+      out('There is no terminal to ask questions in, so nothing was written. Still open:');
+      for (const line of open) out(`  ${line}`);
+      out('');
+      out('Pass these flags, or add --yes to accept the recommendation for the rest.');
+      out('In Git Bash, run this command in PowerShell or Windows Terminal to get the questions.');
+      return 1;
+    }
     for (const warning of recommended.warnings) out(`  ! ${warning}`);
     sayWhoRuns(answers, out);
   }

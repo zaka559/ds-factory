@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { IntakeResult, PlanTask } from './types.js';
+import { JOB_TYPES, type IntakeResult, type JobType, type PlanTask } from './types.js';
 
 export function extractJsonBlocks(markdown: string): unknown[] {
   const blocks: unknown[] = [];
@@ -19,6 +19,11 @@ export function extractJsonBlocks(markdown: string): unknown[] {
 
 function isString(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0;
+}
+
+export function parseJobType(value: unknown): JobType {
+  if (!JOB_TYPES.includes(value as JobType)) throw new Error(`type must be ${JOB_TYPES.join(' or ')}`);
+  return value as JobType;
 }
 
 export function parseIntake(markdown: string): IntakeResult {
@@ -49,6 +54,8 @@ export function parseIntake(markdown: string): IntakeResult {
     surfaces,
     scope,
     design_kind: designKind as IntakeResult['design_kind'],
+    ...(block.type !== undefined ? { type: parseJobType(block.type) } : {}),
+    ...(isString(block.type_reason) ? { type_reason: block.type_reason.replace(/\s+/g, ' ').trim() } : {}),
   };
   if (block.questions !== undefined) {
     if (!Array.isArray(block.questions) || block.questions.some((q) => typeof q !== 'string')) {
@@ -85,7 +92,7 @@ export function parsePlan(markdown: string): PlanTask[] {
     if (!/^T\d+$/.test(id)) throw new Error(`invalid task id: ${String(t.id)}`);
     if (seen.has(id)) throw new Error(`duplicate task id: ${id}`);
     seen.add(id);
-    for (const field of ['title', 'goal', 'deliverable', 'tool', 'done_when'] as const) {
+    for (const field of ['title', 'goal', 'deliverable', 'done_when'] as const) {
       if (!isString(t[field])) throw new Error(`task ${id} missing ${field}`);
     }
     const routesRaw = t.app_routes ?? [];
@@ -101,12 +108,31 @@ export function parsePlan(markdown: string): PlanTask[] {
       title: (t.title as string).trim(),
       goal: (t.goal as string).trim(),
       deliverable: (t.deliverable as string).trim(),
-      tool: (t.tool as string).trim(),
+      tool: isString(t.tool) ? t.tool.trim() : '',
       done_when: (t.done_when as string).trim(),
       app_routes,
     });
   }
   return tasks;
+}
+
+/** A plan says what to do. More code than this means the planner did the work of the builder. */
+export const MAX_PLAN_CODE_LINES = 15;
+const NOT_CODE = new Set(['json', 'text', 'mermaid']);
+
+/** Lines inside fenced blocks, without the task list, plain text and diagrams. */
+export function planCodeLines(markdown: string): number {
+  let count = 0;
+  let open: { fence: string; code: boolean } | undefined;
+  for (const line of markdown.replace(/\r?\n$/, '').split(/\r?\n/)) {
+    const m = /^\s*(`{3,}|~{3,})\s*(\S*)(.*)$/.exec(line);
+    if (!open) {
+      if (m) open = { fence: m[1], code: !NOT_CODE.has(m[2].toLowerCase()) };
+    } else if (m && !m[2] && !m[3].trim() && m[1][0] === open.fence[0] && m[1].length >= open.fence.length) {
+      open = undefined;
+    } else if (open.code) count++;
+  }
+  return count;
 }
 
 /** Find the value of a standalone `LABEL: VALUE` line. Contradictory lines are an error, never "first one wins". */

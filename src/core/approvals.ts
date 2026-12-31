@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeDesignHash, hashTaskDir, sha256File } from './hash.js';
 import { parsePlan } from './contracts.js';
+import { jobType } from './jobs.js';
 import type { Job, PlanTask } from './types.js';
 
 interface PlanCheck {
@@ -45,12 +46,12 @@ interface DesignCheck {
   tasks: PlanTask[];
 }
 
-/** Verify plan hash, every task approval hash and the full design hash. */
+/** Verify plan hash, every task approval hash and the full design hash. A develop job has only a plan. */
 export function verifyDesignApprovals(jobDir: string, job: Job): DesignCheck {
   const plan = verifyPlanApproval(jobDir, job);
   const errors = [...plan.errors];
   const tasks = plan.tasks ?? [];
-  if (plan.ok) {
+  if (plan.ok && jobType(job) === 'design') {
     for (const task of tasks) {
       const expected = job.taskApprovals[task.id];
       if (!expected) {

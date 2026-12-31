@@ -6,6 +6,8 @@ import {
   HARNESS_LABELS,
   KNOWN_DESIGN_TOOLS,
   NOT_CONNECTED,
+  connectedFirst,
+  connectionState,
   designConnected,
   isPlaceholder,
   providersOf,
@@ -150,7 +152,8 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
           'ds-factory runs them: each role uses the model you choose next. Agents work without asking for each permission,',
           'act as your user account on this computer, and may use paid models.',
           '',
-          'You run them in your chat: you see every step. The model selected in that chat does the work.',
+          'You run them in your chat: ds-factory opens a new chat window for each role, and you see every step.',
+          'The model selected in that chat does the work.',
         ].join('\n'),
         'Who runs the agents',
       );
@@ -175,14 +178,10 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
       const { mcp } = detected(draft.defaultHarness);
       if (!flags.designTool) {
         const others = (mcp ?? []).filter((s) => s.connected).map((s) => designFor(s.name).tool);
-        const tools = [...new Set([...KNOWN_DESIGN_TOOLS, ...others, draft.design.tool])];
-        const hint = (tool: string): string => {
-          const connected = designConnected(tool, mcp);
-          return connected === undefined ? 'could not be checked' : connected ? 'connected' : 'not connected';
-        };
+        const tools = connectedFirst([...new Set([...KNOWN_DESIGN_TOOLS, ...others, draft.design.tool])], mcp);
         const picked = await ui.select({
           message: '4/6 Design tool: where do the agents design?',
-          choices: [...tools.map((tool) => ({ value: tool, label: tool, hint: hint(tool) })), { value: TYPED, label: 'Other' }],
+          choices: [...tools.map((tool) => ({ value: tool, label: tool, hint: connectionState(tool, mcp) })), { value: TYPED, label: 'Other' }],
           initial: draft.design.tool,
         });
         const tool = picked || (await ui.text({ message: '4/6 Name of the design tool', validate: (v) => (v.trim() ? undefined : 'Enter a name.') }));

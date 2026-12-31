@@ -3,6 +3,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import type {
   HarnessConfig,
+  HarnessSessionConfig,
   ProjectConfig,
   ProjectSection,
   DesignSection,
@@ -100,11 +101,14 @@ export function validateConfig(raw: unknown): ProjectConfig {
     if (modeRaw !== 'cli' && modeRaw !== 'session') {
       throw new Error(`harnesses.${name}.mode must be "cli" or "session"`);
     }
-    let sessionCfg: { command?: string } | undefined;
+    let sessionCfg: HarnessSessionConfig | undefined;
     if (h.session !== undefined) {
       const s = requireObject(h.session, `harnesses.${name}.session`);
-      if (s.command !== undefined) sessionCfg = { command: requireString(s.command, `harnesses.${name}.session.command`) };
-      else sessionCfg = {};
+      if (s.open !== undefined && typeof s.open !== 'boolean') throw new Error(`harnesses.${name}.session.open must be true or false`);
+      sessionCfg = {
+        ...(s.command !== undefined ? { command: requireString(s.command, `harnesses.${name}.session.command`) } : {}),
+        ...(s.open !== undefined ? { open: s.open } : {}),
+      };
     }
     harnesses[name] = {
       command: requireString(h.command, `harnesses.${name}.command`),
@@ -193,6 +197,7 @@ interface ResolvedRole {
   extraArgs: string[];
   modelId: string;
   sessionCommand?: string;
+  openChat: boolean;
 }
 
 export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
@@ -210,6 +215,7 @@ export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
     command: harness.command,
     extraArgs: harness.extra_args ?? [],
     modelId,
+    openChat: harness.session?.open ?? true,
     ...(harness.session?.command ? { sessionCommand: harness.session.command } : {}),
   };
 }

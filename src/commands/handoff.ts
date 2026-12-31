@@ -1,7 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, writeFileAtomic } from '../core/fs.js';
 import { currentBranch, repoRootOf } from '../core/git.js';
-import { resolveJob } from '../core/jobs.js';
+import { jobDir, jobType, resolveJob } from '../core/jobs.js';
 import type { Job } from '../core/types.js';
 
 export const HANDOFF_REL = path.join('docs', 'handoff-current.md');
@@ -11,13 +12,24 @@ function fmtList(items: string[]): string {
   return items.map((i) => `- ${i}`).join('\n');
 }
 
-export function renderHandoff(job: Job | undefined, repoRoot: string, note?: string): string {
+/** What the finished roles left behind, in the order it was written. */
+function finishedFiles(repoRoot: string, job: Job): string[] {
+  const dir = jobDir(repoRoot, job.id);
+  const round = `round-${job.round}`;
+  const files = ['intake.md', 'plan.md', 'design', 'spec.md', 'build.md', `${round}/gate.md`, `${round}/review-code.md`, `${round}/review-design.md`, 'decision.md'];
+  return files.filter((rel) => fs.existsSync(path.join(dir, rel))).map((rel) => `.ds-factory/jobs/${job.id}/${rel}`);
+}
+
+/** `nextSteps` replaces the usual next command, for example with the role that starts now. */
+export function renderHandoff(job: Job | undefined, repoRoot: string, note?: string, nextSteps?: string[]): string {
   const now = new Date().toISOString();
   const branch = (() => {
     try { return currentBranch(repoRoot); } catch { return '(unknown)'; }
   })();
-  const next: string[] = [];
-  if (job) {
+  const next: string[] = [...(nextSteps ?? [])];
+  if (next.length > 0) {
+    /* given by the caller */
+  } else if (job) {
     if (job.stage === 'plan-review') next.push(`Review plan: .ds-factory/jobs/${job.id}/plan.md`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'design-review') next.push(`Review design: .ds-factory/jobs/${job.id}/design/`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'needs-info') next.push(`Reply: ds-factory reply ${job.id} -m "..."`);
@@ -45,6 +57,7 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
     job
       ? fmtList([
           `Stage: ${job.stage}`,
+          `Type: ${jobType(job)}`,
           `Round: ${job.round}/${job.config.max_rounds}`,
           `Worktree: ${job.worktree || '(none)'}`,
         ])
@@ -61,8 +74,7 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
       job
         ? [
             `.ds-factory/jobs/${job.id}/job.json`,
-            ...(job.stage.startsWith('plan') ? [`.ds-factory/jobs/${job.id}/plan.md`] : []),
-            ...(job.stage.includes('design') ? [`.ds-factory/jobs/${job.id}/design/`] : []),
+            ...finishedFiles(repoRoot, job),
             'docs/handoff-current.md',
           ]
         : ['docs/handoff-current.md'],
@@ -74,7 +86,7 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
   ].join('\n');
 }
 
-export function writeHandoff(cwd: string, jobRef?: string, note?: string): { path: string; jobId?: string } {
+export function writeHandoff(cwd: string, jobRef?: string, note?: string, nextSteps?: string[]): { path: string; jobId?: string } {
   const repoRoot = repoRootOf(cwd);
   let job: Job | undefined;
   if (jobRef) {
@@ -82,6 +94,6 @@ export function writeHandoff(cwd: string, jobRef?: string, note?: string): { pat
   }
   const outPath = path.join(repoRoot, HANDOFF_REL);
   ensureDir(path.dirname(outPath));
-  writeFileAtomic(outPath, renderHandoff(job, repoRoot, note));
+  writeFileAtomic(outPath, renderHandoff(job, repoRoot, note, nextSteps));
   return { path: outPath, jobId: job?.id };
 }

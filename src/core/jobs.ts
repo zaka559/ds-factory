@@ -1,8 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureDir, readJson, writeJsonAtomic } from './fs.js';
-import type { Job, ProjectConfig } from './types.js';
+import type { Job, JobType, ProjectConfig } from './types.js';
 import { JOBS_REL, WORKTREES_REL } from './config.js';
+
+/** Without a type a job keeps all its design approvals. */
+export function jobType(job: Pick<Job, 'type'>): JobType {
+  return job.type ?? 'design';
+}
 
 function jobsDir(repoRoot: string): string {
   return path.join(repoRoot, JOBS_REL);
@@ -103,6 +108,8 @@ interface NewJobInput {
   branch: string;
   config: ProjectConfig;
   deliveryMode: 'github' | 'local';
+  /** Chosen by the person. */
+  type?: JobType;
 }
 
 export function createJob(repoRoot: string, input: NewJobInput): Job {
@@ -122,6 +129,7 @@ export function createJob(repoRoot: string, input: NewJobInput): Job {
     worktree: input.worktree,
     config: input.config,
     deliveryMode: input.deliveryMode,
+    ...(input.type ? { type: input.type, typeBy: 'you' as const } : {}),
     taskIndex: 0,
     taskApprovals: {},
     round: 1,

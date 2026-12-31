@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { chromium, type Browser, type Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
+import { openBrowser } from './browser.js';
 import { startDashboard } from '../src/dashboard/server.js';
 import { PAGE } from '../src/dashboard/page.js';
+import { requestChanges } from '../src/commands/actions.js';
 import { createBriefJob } from '../src/commands/brief.js';
-import { acquireRunLock, isRunActive } from '../src/core/lock.js';
+import { acquireRunLock, isRunActive, tryAcquireLock } from '../src/core/lock.js';
 import { jobDir, loadJob, resolveJob, saveJob } from '../src/core/jobs.js';
 import { createFixtureRepo, createTestEnv, type TestEnv, SAMPLE_BRIEF, writeOutsideFile } from './helpers.js';
 
@@ -29,13 +31,15 @@ const tokens = (): Record<string, string> => Object.fromEntries([...PAGE.matchAl
 test('dashboard page: light surfaces only, and text stays readable on all of them', () => {
   const colors = tokens();
   const surfaces = Object.entries(colors).filter(([name]) => /^(paper|field|line|tint-.+)$/.test(name));
-  assert.ok(surfaces.length >= 7);
+  assert.ok(surfaces.length >= 11);
   for (const [name, hex] of surfaces) {
     assert.ok(luminance(hex) > 0.7, `--${name} ${hex} is not a light color`);
     for (const text of ['ink', 'ink-soft']) assert.ok(contrast(colors[text], hex) >= 4.5, `--${text} on --${name}`);
   }
   assert.ok(contrast(colors.accent, colors.paper) >= 4.5, 'white on the primary button');
-  for (const tone of ['blue', 'orange', 'red', 'green']) assert.ok(contrast(colors[`on-${tone}`], colors[`tint-${tone}`]) >= 4.5, `text on the ${tone} tag`);
+  const tones = Object.keys(colors).filter((name) => name.startsWith('tint-')).map((name) => name.slice(5));
+  for (const tone of tones) assert.ok(contrast(colors[`on-${tone}`], colors[`tint-${tone}`]) >= 4.5, `text on the ${tone} label`);
+  for (const [name, hex] of Object.entries(colors)) if (name.startsWith('agent-')) assert.ok(contrast(colors.paper, hex) >= 4.5, `letters on --${name}`);
   const dark = [...PAGE.matchAll(/background(?:-color)?:\s*var\(--([a-z-]+)\)/g)].map((m) => m[1]).filter((n) => n.startsWith('ink'));
   assert.deepEqual(dark, ['ink'], 'only the short messages are dark');
   assert.match(PAGE, /\.toast \{[^}]*background: var\(--ink\); color: var\(--paper\)/);
@@ -61,10 +65,12 @@ test('dashboard API: says whether a run is active and gives each job a cover', a
       const repo = createFixtureRepo(env, { delivery: 'local' });
       const job = createBriefJob(repo, writeOutsideFile(env, 'brief.md', SAMPLE_BRIEF));
       handle = await startDashboard(repo, 0);
-      const list = async () => (await (await fetch(`http://127.0.0.1:${handle?.port}/api/jobs`)).json()) as { running: boolean; jobs: Array<{ cover?: string; question?: string }> };
+      const list = async () => (await (await fetch(`http://127.0.0.1:${handle?.port}/api/jobs`)).json()) as { project: string; running: boolean; runningJob?: string; jobs: Array<{ cover?: string; question?: string }> };
 
       const idle = await list();
       assert.equal(idle.running, false);
+      assert.equal(idle.runningJob, undefined);
+      assert.equal(idle.project, path.basename(repo));
       assert.equal(idle.jobs[0].cover, undefined);
 
       for (const task of ['T1', 'T2']) {
@@ -77,6 +83,10 @@ test('dashboard API: says whether a run is active and gives each job a cover', a
       try {
         const busy = await list();
         assert.equal(busy.running, true);
+        assert.equal(busy.runningJob, undefined, 'the run has not taken this job yet');
+        const jobLock = tryAcquireLock(path.join(jobDir(repo, job.id), '.lock'))!;
+        assert.equal((await list()).runningJob, job.id);
+        jobLock.release();
         assert.match(busy.jobs[0].cover ?? '', /^\/files\/.*\/design\/T2\/previews\/01-desktop\.png$/);
         assert.equal(busy.jobs[0].question, 'Which currency?');
       } finally {
@@ -138,17 +148,6 @@ async function withDashboard(fn: (d: { repo: string; ids: string[]; url: string 
   }
 }
 
-async function openBrowser(): Promise<Browser | undefined> {
-  for (const channel of [undefined, 'msedge', 'chrome']) {
-    try {
-      return await chromium.launch(channel ? { channel } : {});
-    } catch {
-      /* not installed: try the next one */
-    }
-  }
-  return undefined;
-}
-
 test('dashboard page: typed text survives, and a late answer never touches another job', async (t) => {
   const browser = await openBrowser();
   if (!browser) return t.skip('no browser installed');
@@ -162,14 +161,16 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
         await page.click(`[data-job="${id}"]`);
         await page.waitForSelector('#message');
       };
-      const isOpen = (): Promise<boolean> => page.evaluate(() => document.querySelector('dialog')!.open);
+      const isOpen = (): Promise<boolean> => page.locator('#sheet').evaluate((el) => (el as HTMLDialogElement).open);
       const [a, b] = ids;
 
-      // Clicks inside the panel, and a selection dragged out of it, keep it open.
+      // The panel covers the right side from top to bottom. A click in it, or a selection dragged out of it, keeps it open.
       await open(a);
       await page.fill('#message', 'Bigger prices');
-      await page.mouse.click(900, 1380);
-      assert.equal(await isOpen(), true, 'a click on empty space in the panel');
+      await page.waitForFunction(() => {
+        const p = document.getElementById('sheet')!.getBoundingClientRect();
+        return p.top === 0 && p.right === window.innerWidth && p.bottom === window.innerHeight;
+      });
       const box = (await page.locator('#message').boundingBox())!;
       await page.mouse.move(box.x + 60, box.y + 20);
       await page.mouse.down();
@@ -177,19 +178,32 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
       await page.mouse.up();
       assert.equal(await isOpen(), true, 'a selection dragged out of the panel');
 
-      // A click beside the panel closes it. The text is still there later.
+      // A click beside it, Escape and Back close it. The text is still there later.
       await page.mouse.click(100, 700);
       assert.equal(await isOpen(), false);
+      for (const width of [1720, 1440, 1280, 1000, 700]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert.ok(await page.locator('#main').evaluate((el) => [el, ...el.querySelectorAll('.card')].every((x) => x.scrollWidth <= x.clientWidth)), `no sideways scrolling at ${width}`);
+      }
+      await page.setViewportSize({ width: 1300, height: 1400 });
+      await open(a);
+      await page.keyboard.press('Escape');
+      assert.equal(await isOpen(), false);
+      assert.equal(new URL(page.url()).hash, '');
+      await open(a);
+      assert.equal(await page.inputValue('#message'), 'Bigger prices');
+      await page.goBack();
+      await page.waitForSelector('#sheet', { state: 'hidden' });
       await open(a);
       assert.equal(await page.inputValue('#message'), 'Bigger prices');
 
       // The next task became ready while the text was typed: nothing is sent before the person saw it.
       saveJob(repo, { ...loadJob(repo, a), taskIndex: 1 });
-      await page.click('[data-act="request-changes"]');
+      await page.click('[data-act="send"]');
       await page.waitForFunction(() => document.querySelector('#problem')?.textContent?.includes('moved on'));
       assert.equal(loadJob(repo, a).stage, 'design-review');
       assert.equal(await page.inputValue('#message'), 'Bigger prices');
-      assert.match(await page.innerText('#sheet'), /Task 2 of 2: Screen 2/);
+      assert.match(await page.innerText('#sheet'), /Design 2 of 2: Screen 2/);
 
       // The answer for job A arrives while job B is open.
       let release = (): void => {};
@@ -199,7 +213,7 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
         await route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"Job is busy"}' });
       });
       const sent = page.waitForRequest((req) => req.method() === 'POST');
-      await page.click('[data-act="request-changes"]');
+      await page.click('[data-act="send"]');
       await sent;
       await page.click('[data-close]');
       await open(b);
@@ -219,91 +233,275 @@ test('dashboard page: typed text survives, and a late answer never touches anoth
   }
 });
 
-test('dashboard page: the copy button is an icon with a name, the active view is white, the main button black', async (t) => {
+/** Runs a check on a page with the two sample jobs, in any installed browser. */
+async function onPage(t: { skip(why: string): void }, fn: (d: { repo: string; ids: string[]; url: string; page: Page }) => Promise<void>): Promise<void> {
   const browser = await openBrowser();
   if (!browser) return t.skip('no browser installed');
   try {
-    await withDashboard(async ({ repo, ids, url }) => {
-      saveJob(repo, { ...loadJob(repo, ids[0]), stage: 'needs-info', question: 'Which currency?' });
-      const page = await browser.newPage();
-      await page.goto(url);
-      const color = (selector: string): Promise<string> => page.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
-      assert.equal(await color('[data-view="board"]'), 'rgb(255, 255, 255)');
-      assert.equal(await color('[data-view="list"]'), 'rgba(0, 0, 0, 0)');
-
-      // Title, search, filter and view share one line above the board.
-      const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
-      const oneLine = async (...selectors: string[]): Promise<void> => {
-        const middles = await Promise.all(selectors.map(async (s) => { const b = await box(s); return b.y + b.height / 2; }));
-        assert.ok(Math.max(...middles) - Math.min(...middles) <= 3, `one line: ${selectors.join(', ')} (${middles.join(', ')})`);
-      };
-      await oneLine('h1', '#search', '#filter', '[data-view="board"]');
-      assert.equal(await page.locator('header [data-copy]').count(), 0);
-      assert.ok((await box('.board')).x <= 1, 'board starts at the left edge');
-      assert.deepEqual(await page.locator('#filter option').allTextContents(), ['All jobs (2)', 'Needs you (2)', 'With agents (0)']);
-      const mark = await box('.col:first-child .col-head i');
-      assert.equal(mark.width, mark.height, 'the column color is a square');
-      await page.selectOption('#filter', 'agents');
-      assert.match(await page.innerText('#main'), /The agents have no jobs right now/);
-      await page.fill('#search', ids[1]);
-      await page.selectOption('#filter', 'you');
-      assert.equal(await page.locator('.col').count(), 1);
-      await page.fill('#search', '');
-      await page.selectOption('#filter', 'all');
-      assert.equal(await page.locator('.col').count(), 6);
-
-      await page.click(`[data-job="${ids[1]}"]`);
-      await page.waitForSelector('[data-act="approve"]');
-      assert.equal(await color('[data-act="approve"]'), 'rgb(24, 24, 27)');
-      // The panel touches the top, right and bottom of the window once it has slid in.
-      await page.waitForFunction(() => {
-        const p = document.getElementById('sheet')!.getBoundingClientRect();
-        return p.top === 0 && p.right === window.innerWidth && p.bottom === window.innerHeight;
-      }, undefined, { timeout: 5000 });
-      await oneLine('#sheet-title', '.sheet-top .tag', '.sheet-top .close');
-      // A long title is shortened; the status and job number never are.
-      const widths = () => page.locator('.facts > *').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
-      const full = await widths();
-      await page.locator('#sheet-title').evaluate((el) => { el.textContent = 'A very long title '.repeat(12); });
-      await oneLine('#sheet-title', '.sheet-top .tag', '.sheet-top .close');
-      assert.deepEqual(await widths(), full);
-      await page.keyboard.press('Escape');
-      await page.click(`[data-job="${ids[0]}"]`);
-      const copy = page.getByRole('button', { name: 'Copy command' });
-      assert.equal((await copy.innerText()).trim(), '');
-      assert.equal(await copy.locator('svg').count(), 1);
-      await copy.click();
-      await page.waitForFunction(() => document.querySelector('#toast')?.textContent);
+    await withDashboard(async (d) => {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+      await fn({ ...d, page });
+      assert.deepEqual(errors, []);
     }, browser);
   } finally {
     await browser.close();
   }
+}
+
+test('dashboard header: everything in one line, and it says who is working', async (t) => {
+  await onPage(t, async ({ repo, ids: [a], url, page }) => {
+    saveJob(repo, { ...loadJob(repo, a), stage: 'build', type: 'develop' });
+    const run = acquireRunLock(repo), job = tryAcquireLock(path.join(jobDir(repo, a), '.lock'))!;
+    try {
+      await page.goto(url);
+      await page.waitForSelector('[data-job]');
+      const middles = await page.locator('.top > *').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; }));
+      assert.ok(Math.max(...middles) - Math.min(...middles) <= 2, middles.join(', '));
+      assert.match(await page.innerText('#live'), /Builder is working/);
+      await page.click('#live');
+      await page.waitForSelector('.dock h2');
+      assert.match(await page.innerText('.feed'), /Builder\s*working now/);
+      assert.equal(await page.locator('[data-do]').count(), 0, 'one job runs at a time');
+    } finally {
+      job.release();
+      run.release();
+    }
+  });
 });
 
-test('dashboard page: cards show design progress, and why a job needs you', async (t) => {
-  const browser = await openBrowser();
-  if (!browser) return t.skip('no browser installed');
-  try {
-    await withDashboard(async ({ repo, ids, url }) => {
-      const [a, b] = ids;
-      const page = await browser.newPage();
-      const card = async (id: string): Promise<string> => {
-        await page.goto(url);
-        return page.locator(`[data-job="${id}"]`).innerText();
-      };
-      saveJob(repo, { ...loadJob(repo, a), taskIndex: 1, taskApprovals: { T1: 'x' }, stage: 'needs-info', question: 'Which <b>currency</b>?' });
-      saveJob(repo, { ...loadJob(repo, b), stage: 'needs-human', reason: 'max-rounds' });
-      assert.match(await card(a), /Which <b>currency<\/b>\?/);
-      assert.match(await card(a), /1 of 2 designs approved/);
-      assert.match(await card(b), /did not pass its checks/);
-      assert.match(await card(b), /0 of 2 designs approved/);
+test('dashboard board: columns by step, a stopped job stays where it stopped, and jobs can be run', async (t) => {
+  await onPage(t, async ({ repo, ids: [a, b], url, page }) => {
+    saveJob(repo, { ...loadJob(repo, a), stage: 'needs-human', reason: 'agent-violation', resumeStage: 'design', error: 'worktree-modified: x' });
+    saveJob(repo, { ...loadJob(repo, b), stage: 'plan' });
+    await page.goto(url);
+    await page.waitForSelector('[data-job]');
+    assert.deepEqual((await page.locator('.col h3').allInnerTexts()).map((s) => s.replace(/\s+/g, ' ')), ['Plan 1', 'Design 1', 'Build 0', 'Done 0']);
+    assert.match(await page.innerText(`[data-job="${a}"]`), /Stopped[\s\S]*Try again/);
+    assert.match(await page.innerText(`[data-job="${b}"]`), /Ready to run[\s\S]*Run/);
+    await page.click(`[data-job="${a}"] .name`);
+    await page.waitForSelector('.work');
+    assert.match(await page.innerText('.work'), /wrote code\. It was removed and saved/);
+    await page.keyboard.press('Escape');
+    await page.fill('#search', 'zzz');
+    assert.match(await page.innerText('#main'), /No job matches/);
+  });
+});
 
-      // An old question is not shown once the agents have the job again.
-      saveJob(repo, { ...loadJob(repo, a), stage: 'design' });
-      assert.doesNotMatch(await card(a), /currency/);
-    }, browser);
+test('dashboard list: jobs that need the person come first, and finished jobs have their own view', async (t) => {
+  await onPage(t, async ({ repo, ids: [a, b], url, page }) => {
+    saveJob(repo, { ...loadJob(repo, a), stage: 'done' });
+    saveJob(repo, { ...loadJob(repo, b), stage: 'needs-info', question: 'Which <b>currency</b>?' });
+    await page.goto(url);
+    await page.click('[data-view="list"]');
+    assert.deepEqual((await page.locator('.list h3').allInnerTexts()).map((s) => s.replace(/\s+/g, ' ')), ['Needs you 1', 'Finished 1']);
+    await page.click(`[data-job="${b}"] .name`);
+    await page.waitForSelector('.work');
+    assert.match(await page.innerText('.work'), /Which <b>currency<\/b>\?/);
+    await page.keyboard.press('Escape');
+    await page.click('[data-view="finished"]');
+    assert.equal(await page.locator('.row[data-job]').count(), 1);
+    await page.reload();
+    await page.waitForSelector('.row[data-job]');
+    assert.equal(await page.getAttribute('[data-view="finished"]', 'aria-pressed'), 'true');
+  });
+});
+
+test('dashboard panel: decisions beside the text box, and feedback only when there is something to build', async (t) => {
+  await onPage(t, async ({ repo, ids: [a, b], url, page }) => {
+    const previews = path.join(jobDir(repo, a), 'design', 'T1', 'previews');
+    fs.mkdirSync(previews, { recursive: true });
+    for (const f of ['01-desktop.png', '02-mobile.png']) fs.writeFileSync(path.join(previews, f), 'x');
+    await page.goto(url);
+    await page.click(`[data-job="${a}"] .name`);
+    await page.waitForSelector('.foot-bar [data-act="approve-run"]');
+    assert.deepEqual(await page.locator('.choices [data-act]').allInnerTexts(), ['Approve and run', 'Approve only', 'Request changes']);
+    assert.deepEqual(await page.locator('.work figcaption').allTextContents(), ['Desktop', 'Mobile']);
+    assert.match(await page.innerText('.work'), /Design 1 of 2: Screen 1/);
+
+    const stopped = { ...loadJob(repo, b), stage: 'needs-human' as const, reason: 'agent-error', resumeStage: 'plan' as const };
+    saveJob(repo, stopped);
+    await page.goto(new URL('/', url).href);
+    await page.click(`[data-job="${b}"] .name`);
+    await page.waitForSelector('[data-act="retry"]');
+    assert.equal(await page.locator('[data-act="write"]').count(), 0);
+    saveJob(repo, { ...stopped, designHash: 'x' });
+    await page.reload();
+    await page.waitForSelector('[data-act="write"]');
+  });
+});
+
+test('dashboard panel: asking for changes never ends in an error', async (t) => {
+  await onPage(t, async ({ repo, ids: [a], url, page }) => {
+    await page.goto(url);
+    await page.click(`[data-job="${a}"] .name`);
+    await page.click('[data-act="write"]');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'message');
+    assert.equal(await page.textContent('#problem'), '');
+    // While writing, only sending or cancelling is possible, so an approval cannot swallow the text.
+    assert.equal(await page.isVisible('[data-act="approve-run"]'), false);
+    assert.equal(await page.isDisabled('[data-act="send"]'), true);
+    await page.click('[data-act="cancel"]');
+    assert.equal(await page.isVisible('[data-act="approve-run"]'), true);
+
+    // Typing without the button works too.
+    await page.fill('#message', 'Shorter headline');
+    assert.equal(await page.isDisabled('[data-act="send"]'), false);
+    await page.click('[data-act="send"]');
+    await page.waitForSelector('#sheet', { state: 'hidden' });
+    assert.equal(loadJob(repo, a).stage, 'design');
+    assert.match(fs.readFileSync(path.join(jobDir(repo, a), 'design', 'T1', 'feedback-1.md'), 'utf8'), /Shorter headline/);
+  });
+});
+
+test('dashboard files: shown as pages, and text from an agent never becomes code', async (t) => {
+  await onPage(t, async ({ repo, ids: [a], url, page }) => {
+    const tick = String.fromCharCode(96), fence = tick.repeat(3);
+    fs.writeFileSync(path.join(jobDir(repo, a), 'intake.md'), [
+      '## Summary', '- Changes the **look**', '- Keeps ' + tick + 'Menu.tsx' + tick, '', '| Part | Choice |', '|---|---|', '| Hero | <b>new</b> |', '',
+      '<img src=x onerror="window.hacked = 1">', '[bad](javascript:window.hacked=1) [good](https://example.com/a)', '',
+      fence + 'json', JSON.stringify({ decision: 'ACCEPT', risk: 'low', design_kind: 'extend', scope: '<script>window.hacked = 1</scr' + 'ipt>', questions: [] }), fence, '', fence, 'unclosed <i>code</i>',
+    ].join('\n'));
+    await page.goto(url);
+    await page.click(`[data-job="${a}"] .name`);
+    await page.click('[data-file="intake.md"]');
+    await page.waitForSelector('#viewer .lead');
+    assert.equal(await page.locator('.foot-bar').count(), 0, 'nothing to approve while reading a file');
+    const text = await page.innerText('#viewer');
+    for (const part of ['Notes', 'Menu.tsx', '<b>new</b>', '<img src=x', 'Low risk', '<script>', 'unclosed <i>code</i>']) assert.ok(text.includes(part), part);
+    assert.doesNotMatch(text, /"decision"|\*\*|Questions|Accepted|Summary/);
+    assert.ok(text.indexOf('<script>') < text.indexOf('Menu.tsx'), 'what will be done comes before the notes');
+    assert.deepEqual(await page.locator('#viewer a').evaluateAll((els) => els.map((el) => el.getAttribute('href'))), ['https://example.com/a']);
+    assert.equal(await page.locator('#viewer img, #viewer script, #viewer i, #viewer b').count(), 0);
+    assert.equal(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked), undefined);
+
+    await page.click('.pages [data-file="plan.md"]');
+    await page.waitForSelector('#viewer .task');
+    assert.equal(await page.locator('#viewer .task').count(), 2);
+    assert.doesNotMatch(await page.innerText('#viewer'), /"tasks"/);
+    assert.match(await page.innerText('.by'), /Planner/);
+    await page.click('[data-back]');
+    await page.waitForSelector('.foot-bar');
+  });
+});
+
+test('dashboard panel: the address opens the job again after a reload', async (t) => {
+  await onPage(t, async ({ ids: [a], url, page }) => {
+    await page.goto(url);
+    await page.click(`[data-job="${a}"] .name`);
+    await page.waitForSelector('.dock h2');
+    await page.reload();
+    await page.waitForSelector('.dock h2');
+    await page.click('[data-close]');
+    assert.equal(new URL(page.url()).hash, '');
+    // It slides out as it came in: still there at first, gone soon after.
+    assert.equal(await page.locator('#sheet').evaluate((el) => el.getAnimations().length > 0 && getComputedStyle(el).display === 'flex'), true);
+    await page.waitForSelector('#sheet', { state: 'hidden' });
+  });
+});
+
+test('dashboard header: says how many jobs need the person, and takes them there', async (t) => {
+  await onPage(t, async ({ repo, ids: [a, b], url, page }) => {
+    await page.goto(url);
+    await page.waitForSelector('#needs');
+    assert.equal((await page.innerText('#needs')).replace(/\s+/g, ' '), '2 jobs need you');
+    assert.equal(await page.isVisible('#live'), false, 'an idle factory is not worth a message');
+    await page.click('#needs');
+    assert.match(await page.innerText('.list h3'), /Needs you/);
+    saveJob(repo, { ...loadJob(repo, a), stage: 'plan' });
+    saveJob(repo, { ...loadJob(repo, b), stage: 'done' });
+    await page.reload();
+    await page.waitForSelector('.row[data-job]');
+    assert.equal(await page.isVisible('#needs'), false);
+    assert.match(await page.innerText('#live'), /Nothing to do right now/);
+    assert.match(await page.innerText(`[data-job="${a}"]`), /Ready to run/);
+  });
+});
+
+test('dashboard labels: come from what intake decided', async (t) => {
+  await onPage(t, async ({ repo, ids: [a, b], url, page }) => {
+    saveJob(repo, { ...loadJob(repo, a), type: 'design', designKind: 'redesign', risk: 'high', surfaces: ['ui', 'security'] });
+    saveJob(repo, { ...loadJob(repo, b), type: 'develop', designKind: 'extend', risk: 'low', surfaces: ['ui'] });
+    await page.goto(url);
+    const labels = (id: string): Promise<string[]> => page.locator(`[data-job="${id}"] .labels .label`).allTextContents();
+    await page.waitForSelector('.label');
+    assert.deepEqual(await labels(a), ['High risk', 'Design', 'Redesign', 'Security']);
+    assert.deepEqual(await labels(b), ['Develop'], 'a card shows only what sets the job apart');
+    await page.click(`[data-job="${b}"] .name`);
+    await page.waitForSelector('.fields');
+    assert.deepEqual(await page.locator('.fields .label').allTextContents(), ['Develop', 'UI']);
+  });
+});
+
+test('dashboard activity: agents and the person in one list, newest first', async (t) => {
+  await onPage(t, async ({ repo, ids: [a], url, page }) => {
+    saveJob(repo, { ...loadJob(repo, a), metrics: [{ role: 'planner', stage: 'plan', startedAt: new Date(Date.now() - 600_000).toISOString(), seconds: 120, costUsd: 0.034 }] });
+    await requestChanges(repo, a, 'Shorter <b>headline</b>');
+    await page.goto(url);
+    await page.click(`[data-job="${a}"] .name`);
+    await page.waitForSelector('.feed li');
+    const entries = await page.locator('.feed li').allInnerTexts();
+    assert.equal(entries.length, 2);
+    assert.match(entries[0], /You\s*about design 1, just now\s*Shorter <b>headline<\/b>/);
+    assert.match(entries[1], /Planner\s*8.min.ago\s*Wrote the plan \(2 min, \$0\.03\)/);
+    assert.doesNotMatch(entries[0], /Summary|Human requested/);
+  });
+});
+
+test('dashboard run: starts one job at a time, needs the token, and shows why a run failed', async () => {
+  const env = createTestEnv('ds-factory-dash-');
+  let handle: Awaited<ReturnType<typeof startDashboard>> | undefined;
+  try {
+    await env.run(async () => {
+      const repo = createFixtureRepo(env, { delivery: 'local' });
+      const [a, b] = ['a', 'b'].map((name) => createBriefJob(repo, writeOutsideFile(env, `${name}.md`, SAMPLE_BRIEF)).id);
+      const runs: Array<{ id: string; done: (problem?: string) => void }> = [];
+      handle = await startDashboard(repo, 0, { startRun: (_root, id, _log, done) => void runs.push({ id, done }) });
+      const base = `http://127.0.0.1:${handle.port}`;
+      const post = async (id: string, action: string, body: object = {}, token = handle!.token) => {
+        const res = await fetch(`${base}/api/jobs/${id}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ds-factory-token': token }, body: JSON.stringify(body) });
+        return { status: res.status, body: (await res.json()) as { error?: string } };
+      };
+      const list = async () => (await (await fetch(`${base}/api/jobs`)).json()) as { running: boolean; runningJob?: string; jobs: Array<{ id: string; runProblem?: string }> };
+
+      assert.equal((await post(a, 'run', {}, 'wrong')).status, 403);
+      assert.equal(runs.length, 0);
+      assert.equal((await post(a, 'run')).status, 200);
+      assert.deepEqual([runs[0].id, (await list()).runningJob], [a, a]);
+      const second = await post(b, 'run');
+      assert.equal(second.status, 409);
+      assert.match(second.body.error ?? '', /Only one job runs at a time/);
+
+      // "Approve and run" is done completely or not at all.
+      const plan = `## Summary\n- p\n\n\`\`\`json\n${JSON.stringify({ tasks: [{ id: 'T1', title: 't', goal: 'g', deliverable: 'd', tool: 'x', done_when: 'w', app_routes: [] }] })}\n\`\`\`\n`;
+      fs.writeFileSync(path.join(jobDir(repo, b), 'plan.md'), plan);
+      saveJob(repo, { ...loadJob(repo, b), stage: 'plan-review' });
+      assert.equal((await post(b, 'approve', { run: true })).status, 409);
+      assert.equal(loadJob(repo, b).stage, 'plan-review');
+
+      runs[0].done('Session limit reached');
+      assert.equal((await list()).jobs.find((j) => j.id === a)?.runProblem, 'Session limit reached');
+      assert.equal((await post(b, 'approve', { run: true })).status, 200);
+      assert.deepEqual([loadJob(repo, b).stage, runs[1].id], ['design', b]);
+      runs[1].done();
+
+      // "Send and run" follows the same rule.
+      saveJob(repo, { ...loadJob(repo, b), stage: 'design-review' });
+      assert.equal((await post(b, 'request-changes', { message: 'Shorter', run: true })).status, 200);
+      assert.deepEqual([loadJob(repo, b).stage, runs.at(-1)!.id], ['design', b]);
+      runs.at(-1)!.done();
+
+      assert.equal((await post(b, 'approve')).status, 409);
+      saveJob(repo, { ...loadJob(repo, b), stage: 'needs-human', reason: 'agent-error', resumeStage: 'design' });
+      assert.equal((await post(b, 'run')).status, 409, 'a stopped job needs a retry');
+      assert.equal((await post(b, 'retry')).status, 200);
+      assert.deepEqual([loadJob(repo, b).stage, runs.at(-1)!.id], ['design', b]);
+      runs.at(-1)!.done();
+    });
   } finally {
-    await browser.close();
+    await handle?.close();
+    env.cleanup();
   }
 });
 
@@ -318,13 +516,13 @@ test('dashboard page: the panel shows the short job number, and the copied comma
       const open = async (): Promise<{ header: string; commands: string[] }> => {
         await page.goto(url);
         await page.click(`[data-job="${a}"]`);
-        await page.waitForSelector('.sheet-top');
+        await page.waitForSelector('.dock h2');
         const commands = await page.locator('#sheet [data-copy]').evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.copy ?? ''));
-        return { header: await page.innerText('.sheet-top'), commands };
+        return { header: await page.innerText('.bar'), commands };
       };
       const number = a.split('-')[0];
       const short = await open();
-      assert.match(short.header, new RegExp(`Job ${number}(\\s|$)`));
+      assert.match(short.header, new RegExp(`Job\\s+${number}(\\s|$)`));
       assert.ok(short.commands.some((c) => c.startsWith(`npx ds-factory reject ${number} -m `)), short.commands.join('\n'));
       assert.equal(resolveJob(repo, number).id, a);
 

@@ -458,11 +458,13 @@ test('recommended: vision falls back to another provider, never to a higher pric
   assert.equal(pick(model('opencode/a', 4, false), model('beta/v', 5, true)).answers.harnesses[0].models.vision, 'beta/v');
 });
 
-test('recommended: design tool is the first connected one, else Pencil with a warning', () => {
+test('recommended: design tool is the first connected one, Penpot before the others, else Penpot with a warning', () => {
   const tool = (mcp: HarnessDetection['mcp']) => recommendedAnswers(machine({ ...OPENCODE, mcp }, CLAUDE), {});
-  assert.equal(tool([{ name: 'penpot', connected: true }, { name: 'figma', connected: true }]).answers.design.tool, 'Figma');
+  assert.equal(tool([{ name: 'penpot', connected: true }, { name: 'figma', connected: true }]).answers.design.tool, 'Penpot');
+  assert.equal(tool([{ name: 'pencil', connected: true }, { name: 'penpot', connected: true }]).answers.design.tool, 'Penpot');
+  assert.equal(tool([{ name: 'pencil', connected: true }, { name: 'penpot', connected: false }]).answers.design.tool, 'Pencil (pen.dev)');
   const off = tool([{ name: 'figma', connected: false }]);
-  assert.equal(off.answers.design.tool, 'Pencil (pen.dev)');
+  assert.equal(off.answers.design.tool, 'Penpot');
   assert.ok(off.warnings.some((w) => /design tasks will stop until it is connected/i.test(w)));
   assert.equal(tool([{ name: 'pencil', connected: true }]).warnings.length, 0);
 });
@@ -794,9 +796,67 @@ test('init --yes: writes the recommendations and says what will run', async () =
   });
 });
 
-test('init without a terminal: same result as --yes', async () => {
+const BOTH_TOOLS = [{ name: 'penpot', connected: true }, { name: 'pencil', connected: true }];
+const twoTools = async (): Promise<Detection> => structuredClone(machine({ ...OPENCODE, mcp: BOTH_TOOLS }, absent(CLAUDE)));
+
+test('init without a terminal: nothing is written, and each open question is listed with its flag', async () => {
   await withDir(async (dir) => {
-    const res = await cli(dir, ['init', '--mode', 'session', '--design-tool', 'figma', '--base', 'dev']);
+    const res = await cli(dir, ['init'], { detect: twoTools });
+    assert.equal(res.code, 1);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.match(res.out, /nothing was written/);
+    for (const part of ['--mode', '--model-fast', '--model-smart', '--model-vision', 'opencode/free-text', '--delivery', '--base', '--yes', 'PowerShell']) {
+      assert.ok(res.out.includes(part), part);
+    }
+    assert.match(res.out, /--design-tool .*penpot \(connected\), pencil \(connected\), figma \(not connected\)/);
+    assert.doesNotMatch(res.out, /--harness/, 'only one harness is installed');
+
+    const partly = await cli(dir, ['init', '--design-tool', 'penpot', '--mode', 'cli'], { detect: twoTools });
+    assert.equal(partly.code, 1);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.doesNotMatch(partly.out, /^ {2}--(design-tool|mode) /m);
+    assert.match(partly.out, /^ {2}--delivery /m);
+
+    const both = await cli(dir, ['init'], { detect: async () => structuredClone(machine(OPENCODE, CLAUDE)) });
+    assert.match(both.out, /^ {2}--harness .*opencode.*claude-code/m);
+    const none = await cli(dir, ['init'], { detect: async () => structuredClone(machine(absent(OPENCODE), absent(CLAUDE))) });
+    assert.match(none.out, /^ {2}--harness /m);
+    assert.match(none.out, /could not be checked/);
+    assert.doesNotMatch(none.out, /provider\/fast-model/, 'a placeholder is not a recommendation');
+  });
+});
+
+test('init --yes: other connected design tools are named', async () => {
+  await withDir(async (dir) => {
+    const res = await cli(dir, ['init', '--yes'], { detect: twoTools });
+    assert.equal(res.code, 0, res.err);
+    assert.match(res.out, /Pencil \(pen\.dev\) is also connected\. To use it, pass --design-tool pencil\./);
+    assert.equal(loadConfig(dir).design.tool, 'Penpot');
+    const chosen = await cli(dir, ['init', '--reconfigure', '--yes', '--design-tool', 'pencil'], { detect: twoTools });
+    assert.equal(chosen.code, 0, chosen.err);
+    assert.equal(loadConfig(dir).design.tool, 'Pencil (pen.dev)');
+  });
+});
+
+test('wizard: connected design tools come first', async () => {
+  const input = wizardInput({ detection: machine({ ...OPENCODE, mcp: [{ name: 'figma', connected: true }] }, absent(CLAUDE)) });
+  let labels: string[] = [];
+  const { ui } = scripted([]);
+  await runWizard(input, {
+    ...ui,
+    select: (o) => {
+      if (/^4\/6/.test(o.message)) labels = o.choices.map((c) => c.label);
+      return ui.select(o);
+    },
+  });
+  assert.deepEqual(labels.slice(0, 3), ['Figma', 'Penpot', 'Pencil (pen.dev)']);
+});
+
+const ALL_FLAGS = ['--model-fast', 'p/f', '--model-smart', 'p/s', '--model-vision', 'p/v', '--delivery', 'local'];
+
+test('init without a terminal: a flag for every question writes the files', async () => {
+  await withDir(async (dir) => {
+    const res = await cli(dir, ['init', '--mode', 'session', '--design-tool', 'figma', '--base', 'dev', ...ALL_FLAGS]);
     assert.equal(res.code, 0, res.err);
     const config = loadConfig(dir);
     assert.deepEqual([config.harnesses.opencode.mode, config.design.tool, config.base_branch], ['session', 'Figma', 'dev']);

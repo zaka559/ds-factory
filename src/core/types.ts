@@ -58,7 +58,9 @@ export const WAITING_STAGES: Stage[] = [
 export const TERMINAL_STAGES: Stage[] = ['rejected', 'done'];
 
 export interface HarnessSessionConfig {
-  command?: string; // template printed in session mode; placeholders: {prompt} {output} {role} {model} {job} {cwd}
+  /** false = only print what to do. Default: open a new chat window for each role. */
+  open?: boolean;
+  command?: string; // runs in the new window instead of the harness command; placeholders: {prompt} {output} {role} {model} {job} {cwd}
 }
 
 export interface HarnessConfig {
@@ -108,10 +110,15 @@ export interface PlanTask {
   title: string;
   goal: string;
   deliverable: string;
+  /** Empty in develop jobs. */
   tool: string;
   done_when: string;
   app_routes: string[];
 }
+
+/** "design" jobs have design tasks that a human approves. "develop" jobs go from the approved plan to the spec. */
+export type JobType = 'design' | 'develop';
+export const JOB_TYPES: JobType[] = ['design', 'develop'];
 
 export interface IntakeResult {
   decision: 'ACCEPT' | 'NEEDS-INFO' | 'REJECT';
@@ -119,6 +126,8 @@ export interface IntakeResult {
   surfaces: Array<'ui' | 'security'>;
   scope: string;
   design_kind: 'new' | 'extend' | 'redesign';
+  type?: JobType;
+  type_reason?: string;
   questions?: string[];
   reason?: string;
 }
@@ -151,6 +160,10 @@ export interface Job {
   surfaces?: Array<'ui' | 'security'>;
   scope?: string;
   designKind?: 'new' | 'extend' | 'redesign';
+  /** Not set before intake, and in jobs of older versions. Read it with jobType(). */
+  type?: JobType;
+  typeBy?: 'you' | 'intake';
+  typeReason?: string;
   planHash?: string;
   taskIndex: number;
   taskApprovals: Record<string, string>;
@@ -197,6 +210,10 @@ export interface AgentRequest {
   extraArgs: string[];
   modelId: string;
   sessionCommand?: string;
+  /** Chat mode: open a new window for this role. */
+  openChat?: boolean;
+  /** Chat mode: writes the handoff with this next step, and returns its path. */
+  handoff?: (next: string) => string;
   sessionId?: string;
   timeoutMs: number;
   logDir: string;

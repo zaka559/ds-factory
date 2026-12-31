@@ -2,14 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { IntakeResult, Job, PlanTask, Stage } from './types.js';
-import { RUNNABLE_STAGES, WAITING_STAGES, TERMINAL_STAGES } from './types.js';
-import { loadConfig } from './config.js';
-import { jobDir, listJobs, loadJob, resolveJob, saveJob } from './jobs.js';
+import { ROLES, RUNNABLE_STAGES, WAITING_STAGES, TERMINAL_STAGES } from './types.js';
+import { loadConfig, resolveRole } from './config.js';
+import { jobDir, jobType, listJobs, loadJob, resolveJob, saveJob } from './jobs.js';
 import { writeFileAtomic } from './fs.js';
-import { createWorktree, ensureWorktree, headSha, isGitRepo, repoRootOf } from './git.js';
+import { createWorktree, ensureWorktree, headSha, isAncestor, isGitRepo, repoRootOf } from './git.js';
 import { sha256File } from './hash.js';
-import { hasSummary, parseDecision, parseIntake, parsePlan, parseVerdict, validateDesignNotes, validateTaskOutput } from './contracts.js';
+import {
+  MAX_PLAN_CODE_LINES,
+  hasSummary,
+  parseDecision,
+  parseIntake,
+  parsePlan,
+  parseVerdict,
+  planCodeLines,
+  validateDesignNotes,
+  validateTaskOutput,
+} from './contracts.js';
 import { verifyDesignApprovals } from './approvals.js';
+import { approvedHashLine } from '../prompts.js';
 import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
 import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
@@ -131,10 +142,21 @@ async function runSingleWithValidation<T>(
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) log(`[${job.id}] retrying ${spec.role} once after failure: ${lastError.split('\n')[0]}`);
     const batch = await runAgentSpecs(repoRoot, job, [spec], deps);
-    if (batch.violation) return { ok: false, violation: batch.violation, error: batch.violation };
+    for (const note of batch.notes) log(`[${job.id}] ${note}`);
+    if (batch.violation) {
+      if (!batch.restored || attempt > 0) return { ok: false, violation: batch.violation, error: batch.violation };
+      lastError = batch.violation;
+      spec.refused = batch.violation;
+      spec.fix = false;
+      continue;
+    }
     const outcome = batch.outcomes[0];
     if (!outcome || !outcome.ok) {
       lastError = outcome?.error ?? `${spec.role} produced no output`;
+      if (outcome?.final) break;
+      // The session may be gone or too full. The next attempt starts a new one with the full prompt.
+      delete spec.sessionId;
+      if (spec.role === 'builder') delete job.builderSessionId;
       continue;
     }
     if (outcome.sessionId) {
@@ -146,6 +168,8 @@ async function runSingleWithValidation<T>(
       return { ok: true, value };
     } catch (err) {
       lastError = (err as Error).message;
+      spec.refused = lastError;
+      spec.fix = true;
     }
   }
   return { ok: false, error: lastError || `${spec.role} failed` };
@@ -191,6 +215,12 @@ async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (
     job.surfaces = intake.surfaces;
     job.scope = intake.scope;
     job.designKind = intake.design_kind;
+    if (job.typeBy !== 'you') {
+      job.type = intake.type ?? 'design';
+      job.typeBy = 'intake';
+      if (intake.type && intake.type_reason) job.typeReason = intake.type_reason;
+      else delete job.typeReason;
+    }
     transition(repoRoot, job, 'plan');
     ghComment(
       repoRoot,
@@ -200,10 +230,13 @@ async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (
         '',
         `- Risk: ${intake.risk}`,
         `- Surfaces: ${intake.surfaces.join(', ') || 'none'}`,
+        `- Type: ${job.type}${job.typeReason ? ` (${job.typeReason})` : ''}`,
         `- Design kind: ${intake.design_kind}`,
         `- Scope: ${intake.scope || '(not stated)'}`,
         '',
-        'Design plan is being prepared. A human must approve the plan and each design task locally before code is written.',
+        job.type === 'develop'
+          ? 'The plan is being prepared. There is no design step. A human must approve the plan locally before code is written.'
+          : 'Design plan is being prepared. A human must approve the plan and each design task locally before code is written.',
       ].join('\n'),
     );
     return;
@@ -255,7 +288,14 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
     () => {
       const md = fs.readFileSync(path.join(dir, 'plan.md'), 'utf8');
       if (!hasSummary(md)) throw new Error('plan.md must contain a "## Summary" heading');
-      return parsePlan(md);
+      const code = planCodeLines(md);
+      if (code > MAX_PLAN_CODE_LINES) {
+        throw new Error(`plan.md contains ${code} lines of code; at most ${MAX_PLAN_CODE_LINES} are allowed. Describe the work and leave the code to the builder`);
+      }
+      const tasks = parsePlan(md);
+      const noTool = jobType(job) === 'design' ? tasks.find((t) => !t.tool) : undefined;
+      if (noTool) throw new Error(`task ${noTool.id} missing tool`);
+      return tasks;
     },
     log,
   );
@@ -296,7 +336,8 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
     job,
     {
       role: 'designer',
-      allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`],
+      // Pencil keeps the editable design in a .pen file, which the config notes ask to save here.
+      allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`, `design/${task.id}/*.pen`],
       task,
       tasks,
       outputHint: path.join(taskDir, 'notes.md'),
@@ -336,7 +377,7 @@ async function handleSpec(repoRoot: string, job: Job, deps: EngineDeps, log: (li
   if (!approvals.ok) {
     return escalate(repoRoot, job, 'approval-invalid', { error: `Approval hashes are invalid: ${approvals.errors.join('; ')}` });
   }
-  const expectedHash = job.designHash!;
+  const expected = approvedHashLine(job);
   const res = await runSingleWithValidation<true>(
     repoRoot,
     job,
@@ -345,9 +386,7 @@ async function handleSpec(repoRoot: string, job: Job, deps: EngineDeps, log: (li
     () => {
       const md = fs.readFileSync(path.join(dir, 'spec.md'), 'utf8');
       if (!hasSummary(md)) throw new Error('spec.md must contain a "## Summary" heading');
-      if (!md.includes(`Design hash: ${expectedHash}`)) {
-        throw new Error(`spec.md must contain the exact line "Design hash: ${expectedHash}"`);
-      }
+      if (!md.includes(expected)) throw new Error(`spec.md must contain the exact line "${expected}"`);
       return true;
     },
     log,
@@ -430,6 +469,23 @@ interface ReviewerDef {
   rel: string;
 }
 
+/** The newest finished review of this kind in an earlier round, when the job branch still contains the reviewed commit. */
+function lastReview(repoRoot: string, job: Job, dir: string, key: ReviewerDef['key']): { head: string; file: string } | undefined {
+  for (let round = job.round - 1; round >= 1; round--) {
+    const rel = `round-${round}/review-${key}.md`;
+    const entry = job.reviews?.[rel];
+    const file = path.join(dir, rel);
+    if (!entry || !fs.existsSync(file) || sha256File(file) !== entry.hash) continue;
+    return isAncestor(worktreeAbs(repoRoot, job), entry.head, 'HEAD') ? { head: entry.head, file } : undefined;
+  }
+  return undefined;
+}
+
+function hasShots(dir: string, round: number): boolean {
+  const shots = path.join(dir, `round-${round}`, 'shots');
+  return fs.existsSync(shots) && fs.readdirSync(shots).length > 0;
+}
+
 /** Reviews and approval are about the gated commit. If the branch moved since, gate it again first. */
 function backToGateIfMoved(repoRoot: string, job: Job, log: (line: string) => void): boolean {
   const head = headSha(worktreeAbs(repoRoot, job));
@@ -444,11 +500,12 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
   const dir = jobDir(repoRoot, job.id);
   const round = job.round;
   const tasks = planTasksOf(dir);
-  // Every job has a human-approved design, so the design review never depends on what intake reported.
-  const reviewers: ReviewerDef[] = [
-    { key: 'code', role: 'reviewer-code', rel: `round-${round}/review-code.md` },
-    { key: 'design', role: 'reviewer-design', rel: `round-${round}/review-design.md` },
-  ];
+  const reviewers: ReviewerDef[] = [{ key: 'code', role: 'reviewer-code', rel: `round-${round}/review-code.md` }];
+  // A design job always has a human-approved design to compare with. A develop job can only be checked for
+  // unwanted visual changes, which needs the screenshots of the gate. Neither depends on what intake reported.
+  if (jobType(job) === 'design' || hasShots(dir, round)) {
+    reviewers.push({ key: 'design', role: 'reviewer-design', rel: `round-${round}/review-design.md` });
+  }
 
   const readVerdict = (rel: string): 'PASS' | 'CHANGES' | undefined => {
     const file = path.join(dir, rel);
@@ -470,6 +527,8 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
   };
   let pending = reviewers.filter((r) => !recorded(r.rel) || readVerdict(r.rel) === undefined);
   const failures: Record<string, string> = {};
+  let refused: string | undefined;
+  const sessions: Record<string, string | undefined> = {}; // of reviews that only have to be corrected
 
   for (let attempt = 0; attempt < 2 && pending.length > 0; attempt++) {
     if (attempt > 0) log(`[${job.id}] retrying ${pending.map((r) => r.role).join(', ')}`);
@@ -479,10 +538,18 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       tasks,
       round,
       outputHint: path.join(dir, r.rel),
+      previousReview: lastReview(repoRoot, job, dir, r.key),
+      ...(sessions[r.key] ? { sessionId: sessions[r.key], fix: true, refused: failures[r.key] } : refused ? { refused } : {}),
     }));
     const batch = await runAgentSpecs(repoRoot, job, specs, deps);
+    for (const note of batch.notes) log(`[${job.id}] ${note}`);
     if (batch.violation) {
-      return escalate(repoRoot, job, 'agent-violation', { error: batch.violation, resumeStage: 'review' });
+      if (!batch.restored || attempt > 0) {
+        return escalate(repoRoot, job, 'agent-violation', { error: batch.violation, resumeStage: 'review' });
+      }
+      // The reviewers share the worktree, so nobody knows which one changed it. Repeat them all.
+      refused = batch.violation;
+      continue;
     }
     const stillPending: ReviewerDef[] = [];
     for (let i = 0; i < pending.length; i++) {
@@ -497,9 +564,11 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       failures[def.key] = !outcome?.ok
         ? outcome?.error ?? `${def.role} failed`
         : `${def.rel} is invalid (needs "## Summary" and one "VERDICT: PASS|CHANGES" line)`;
+      sessions[def.key] = outcome?.ok ? outcome.sessionId : undefined;
       stillPending.push(def);
     }
     pending = stillPending;
+    if (batch.outcomes.some((o) => o.final)) break;
   }
 
   if (pending.length > 0) {
@@ -610,6 +679,17 @@ async function runStage(repoRoot: string, job: Job, deps: EngineDeps, log: (line
   }
 }
 
+/** In chat mode the next step happens in another chat, so it must be able to find out where the job stands. */
+function handoffAfterStage(repoRoot: string, job: Job): void {
+  if (job.stage === 'needs-human') return; // escalate() wrote one that says why
+  if (!ROLES.some((role) => resolveRole(job.config, role).mode === 'session')) return;
+  try {
+    writeHandoff(repoRoot, job.id);
+  } catch {
+    /* best effort */
+  }
+}
+
 /** Advance one job stage by stage until it waits for a human or finishes. */
 async function advanceJob(repoRoot: string, jobId: string, deps: EngineDeps = {}, log: (line: string) => void = () => {}): Promise<Job> {
   const dir = jobDir(repoRoot, jobId);
@@ -624,6 +704,7 @@ async function advanceJob(repoRoot: string, jobId: string, deps: EngineDeps = {}
         log(`[${job.id}] ${job.stage}${job.stage === 'design' ? ` T${job.taskIndex + 1}` : ''} (round ${job.round})`);
         await runStage(repoRoot, job, deps, log);
         job = loadJob(repoRoot, jobId);
+        handoffAfterStage(repoRoot, job);
         if (WAITING_STAGES.includes(job.stage) || TERMINAL_STAGES.includes(job.stage)) break;
         if (`${job.stage}:${job.round}:${job.taskIndex}` === key) {
           throw new Error(`No state change while handling ${job.stage} for ${job.id}`);

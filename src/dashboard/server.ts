@@ -1,15 +1,68 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
-import type { Job } from '../core/types.js';
+import { RUNNABLE_STAGES, type Job } from '../core/types.js';
+import { ensureDir } from '../core/fs.js';
 import { jobDir, listJobs, loadJob, safeJoin } from '../core/jobs.js';
 import { isGitRepo, repoRootOf } from '../core/git.js';
-import { isRunActive } from '../core/lock.js';
-import { parsePlan } from '../core/contracts.js';
-import { approveJob, feedbackJob, requestChanges } from '../commands/actions.js';
+import { isJobLocked, isRunActive } from '../core/lock.js';
+import { parseJobType, parsePlan } from '../core/contracts.js';
+import { approveJob, feedbackJob, requestChanges, retryJob } from '../commands/actions.js';
 import { PAGE } from './page.js';
+
+/** Starts "ds-factory run <job>" and calls `done` when it ends, with what went wrong if it failed. */
+type StartRun = (repoRoot: string, jobId: string, logFile: string, done: (problem?: string) => void) => void;
+
+/** A process of its own, so that closing the dashboard does not stop the agents. */
+const spawnRun: StartRun = (repoRoot, jobId, logFile, done) => {
+  const log = fs.openSync(logFile, 'a');
+  const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
+  const child = spawn(process.execPath, [cli, 'run', jobId], { cwd: repoRoot, detached: true, windowsHide: true, stdio: ['ignore', log, log] });
+  fs.closeSync(log);
+  child.once('error', (err) => done(err.message));
+  child.once('exit', (code) => {
+    if (code === 0) return done();
+    const lines = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/);
+    done((lines.at(-1) || `it ended with code ${code}`).replace(/^Error: /, ''));
+  });
+  child.unref();
+};
+
+/** The bullets under "## Summary" of a document that an agent wrote. */
+function summaryOf(markdown: string): string[] {
+  const section = /^\s*##\s+Summary[^\n]*\n([\s\S]*?)(?=^#|^```|(?![\s\S]))/im.exec(markdown.replace(/\r\n/g, '\n'))?.[1] ?? '';
+  return section.split('\n').map((l) => l.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean).slice(0, 6);
+}
+
+interface Message {
+  about: string;
+  text: string;
+  at: string;
+}
+
+/** What the person told the agents, newest first. The files start with a summary for the agents, which is left out. */
+function messagesOf(dir: string): Message[] {
+  const found: Message[] = [];
+  const read = (folder: string, name: string, about: (summary: string) => string): void => {
+    const file = path.join(folder, name);
+    const [, summary, text] = /^## Summary\n((?:- .*\n)*)\n?([\s\S]*)$/.exec(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')) ?? ['', '', ''];
+    found.push({ about: about(summary), text: text.trim() || (/changed the job type.*? to (\w+)/.exec(summary)?.[0] ?? summary.trim()), at: fs.statSync(file).mtime.toISOString() });
+  };
+  for (const name of fs.readdirSync(dir)) {
+    if (/^feedback-\d+\.md$/.test(name)) read(dir, name, (summary) => (/to the plan/.test(summary) ? 'about the plan' : 'to the builder'));
+    else if (/^reply-\d+\.md$/.test(name)) read(dir, name, () => 'answered a question');
+    else if (/^redesign-\d+\.md$/.test(name)) read(dir, name, () => 'asked to start again');
+  }
+  const design = path.join(dir, 'design');
+  for (const task of fs.existsSync(design) ? fs.readdirSync(design).filter((n) => /^T\d+$/.test(n)) : []) {
+    for (const name of fs.readdirSync(path.join(design, task)).filter((n) => /^feedback-\d+\.md$/.test(n))) read(path.join(design, task), name, () => `about design ${task.slice(1)}`);
+  }
+  return found.sort((a, b) => b.at.localeCompare(a.at));
+}
 
 interface DashboardHandle {
   url: string;
@@ -62,10 +115,10 @@ function coverOf(previews: Preview[], taskIndex: number): string | undefined {
 }
 
 function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
-  let taskCount = 0;
+  let taskTitles: string[] = [];
   try {
     const planFile = path.join(jobDir(repoRoot, job.id), 'plan.md');
-    if (fs.existsSync(planFile)) taskCount = parsePlan(fs.readFileSync(planFile, 'utf8')).length;
+    if (fs.existsSync(planFile)) taskTitles = parsePlan(fs.readFileSync(planFile, 'utf8')).map((t) => t.title);
   } catch {
     /* plan not valid yet */
   }
@@ -85,11 +138,21 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
     source: job.source,
     issue: job.issue,
     taskIndex: job.taskIndex,
-    taskCount,
+    taskCount: taskTitles.length,
+    taskTitles,
     approvedCount: Object.keys(job.taskApprovals).length,
     prUrl: job.prUrl,
     updatedAt: job.updatedAt,
     question: job.question,
+    type: job.type,
+    risk: job.risk,
+    surfaces: job.surfaces,
+    designKind: job.designKind,
+    lastRole: job.metrics.at(-1)?.role,
+    maxRounds: job.config.max_rounds,
+    seconds: Math.round(job.metrics.reduce((sum, m) => sum + m.seconds, 0)),
+    costUsd: job.metrics.reduce((sum, m) => sum + (m.costUsd ?? 0), 0),
+    error: job.error?.split('\n')[0],
     cover,
   };
 }
@@ -97,9 +160,14 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
 function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
   const dir = jobDir(repoRoot, job.id);
   let tasks: unknown[] = [];
+  let summary: string[] = [];
   try {
     const planFile = path.join(dir, 'plan.md');
-    if (fs.existsSync(planFile)) tasks = parsePlan(fs.readFileSync(planFile, 'utf8'));
+    if (fs.existsSync(planFile)) {
+      const plan = fs.readFileSync(planFile, 'utf8');
+      summary = summaryOf(plan);
+      tasks = parsePlan(plan);
+    }
   } catch {
     tasks = [];
   }
@@ -126,6 +194,8 @@ function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
   return {
     job,
     tasks,
+    summary,
+    messages: messagesOf(dir),
     previews,
     files,
   };
@@ -157,12 +227,33 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(text);
 }
 
-export async function startDashboard(cwd: string, port = 4317, opts: { token?: string; host?: string } = {}): Promise<DashboardHandle> {
+export async function startDashboard(cwd: string, port = 4317, opts: { token?: string; host?: string; startRun?: StartRun } = {}): Promise<DashboardHandle> {
   if (!isGitRepo(cwd)) throw new Error('Not inside a git repository.');
   const repoRoot = repoRootOf(cwd);
   const token = opts.token ?? randomBytes(24).toString('hex');
   const host = opts.host ?? '127.0.0.1';
   let boundPort = port;
+
+  let started: string | undefined; // the job whose run this dashboard started, until that run ends
+  const runProblems = new Map<string, string>();
+  const runningJob = (): string | undefined =>
+    started ?? (isRunActive(repoRoot) ? listJobs(repoRoot).find((j) => RUNNABLE_STAGES.includes(j.stage) && isJobLocked(jobDir(repoRoot, j.id)))?.id : undefined);
+  const refuseSecondRun = (): void => {
+    if (started || isRunActive(repoRoot)) throw new Error(`Cannot start a run: ${runningJob() ?? 'another job'} is running. Only one job runs at a time.`);
+  };
+  const startRun = (id: string): void => {
+    const job = loadJob(repoRoot, id);
+    if (!RUNNABLE_STAGES.includes(job.stage)) throw new Error(`Cannot run job ${id}: it is at "${job.stage}".`);
+    refuseSecondRun();
+    const logDir = path.join(jobDir(repoRoot, id), 'logs');
+    ensureDir(logDir);
+    started = id;
+    runProblems.delete(id);
+    (opts.startRun ?? spawnRun)(repoRoot, id, path.join(logDir, `run-${Date.now()}.log`), (problem) => {
+      started = undefined;
+      if (problem) runProblems.set(id, problem);
+    });
+  };
 
   const checkToken = (req: http.IncomingMessage): boolean => {
     const raw = req.headers['x-ds-factory-token'];
@@ -199,8 +290,8 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
         }
 
         if (method === 'GET' && pathname === '/api/jobs') {
-          const jobs = listJobs(repoRoot).map((j) => jobSummary(j, repoRoot));
-          sendJson(res, 200, { running: isRunActive(repoRoot), jobs });
+          const jobs = listJobs(repoRoot).map((j) => ({ ...jobSummary(j, repoRoot), runProblem: runProblems.get(j.id) }));
+          sendJson(res, 200, { project: path.basename(repoRoot), running: started !== undefined || isRunActive(repoRoot), runningJob: runningJob(), jobs });
           return;
         }
 
@@ -218,7 +309,7 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
           return;
         }
 
-        const actionMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(approve|request-changes|feedback)$/);
+        const actionMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(approve|request-changes|feedback|run|retry)$/);
         if (method === 'POST' && actionMatch) {
           if (!checkSameOrigin(req)) {
             sendJson(res, 403, { error: 'Cross-origin request refused' });
@@ -239,15 +330,24 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
           }
           try {
             let result;
+            // Checked before the decision is saved, so that "approve and run" or "send and run" is done completely or not at all.
+            const run = action === 'run' || action === 'retry' || body.run === true;
+            if (run) refuseSecondRun();
             if (action === 'approve') {
               const note = typeof body.note === 'string' ? body.note : undefined;
               result = await approveJob(repoRoot, id, { ...(note ? { note } : {}), approver: 'dashboard' });
             } else if (action === 'request-changes') {
-              result = await requestChanges(repoRoot, id, typeof body.message === 'string' ? body.message : '');
-            } else {
+              const type = body.type === undefined ? undefined : parseJobType(body.type);
+              result = await requestChanges(repoRoot, id, typeof body.message === 'string' ? body.message : '', type);
+            } else if (action === 'feedback') {
               result = await feedbackJob(repoRoot, id, typeof body.message === 'string' ? body.message : '');
+            } else if (action === 'retry') {
+              result = await retryJob(repoRoot, id);
+            } else {
+              result = { job: loadJob(repoRoot, id), message: '' };
             }
-            sendJson(res, 200, { ok: true, message: result.message, job: jobSummary(result.job, repoRoot) });
+            if (run) startRun(result.job.id);
+            sendJson(res, 200, { ok: true, message: run ? 'The agents are working on it.' : result.message, job: jobSummary(result.job, repoRoot) });
           } catch (err) {
             const msg = (err as Error).message;
             const status = /Unknown job|Cannot |is required|is busy/.test(msg) ? 409 : 400;

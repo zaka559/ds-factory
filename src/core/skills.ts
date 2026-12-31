@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureDir, readJson } from './fs.js';
+import { SKILL_BRIEFS } from './skillBriefs.js';
 import { hashFileMap, listFilesRecursive, sha256File, sha256TextFileNormalized } from './hash.js';
 import type { Role } from './types.js';
 
@@ -11,8 +12,9 @@ export function packageRoot(): string {
 
 const ROLE_SKILLS: Record<Role, string[]> = {
   intake: [],
-  planner: ['ui-research'],
-  designer: ['frontend-design', 'emil-design-eng'],
+  // No design skill here: with ui-research the planner picked sizes, spacing and motion itself.
+  planner: [],
+  designer: ['ui-research', 'frontend-design', 'emil-design-eng'],
   'spec-writer': ['to-spec'],
   builder: ['frontend-ui-engineering'],
   'reviewer-code': ['code-review-and-quality'],
@@ -102,9 +104,11 @@ export interface PreparedSkill {
   name: string;
   dir: string;
   text: string;
+  /** `text` is a short version; the full one is SKILL.md in `dir`. */
+  short?: boolean;
 }
 
-/** Copy selected skill folders into the job folder and return their SKILL.md text. */
+/** Copy selected skill folders into the job folder and return the text for the prompt: short, with the full skill as a file. */
 export function prepareRoleSkills(
   role: Role,
   jobDir: string,
@@ -119,7 +123,8 @@ export function prepareRoleSkills(
     const dest = path.join(jobDir, 'skills', name);
     ensureDir(dest);
     fs.cpSync(src, dest, { recursive: true });
-    out.push({ name, dir: dest, text: fs.readFileSync(skillMd, 'utf8') });
+    const brief = SKILL_BRIEFS[name];
+    out.push(brief ? { name, dir: dest, text: brief, short: true } : { name, dir: dest, text: fs.readFileSync(skillMd, 'utf8') });
   }
   return out;
 }

@@ -1740,7 +1740,7 @@ test('cli: init + doctor through the CLI', async () => {
           rules: {},
           notes: [],
         });
-        assert.equal(await runCli(['init', '--new', '--delivery', 'local'], init.io, { detect }), 0);
+        assert.equal(await runCli(['init', '--new', '--yes', '--delivery', 'local'], init.io, { detect }), 0);
         const text = init.out.join('\n');
         assert.match(text, /ds-factory initialized in/);
         assert.match(text, /config: created \.ds-factory\/config\.yaml/);

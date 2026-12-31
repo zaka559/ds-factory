@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { ensureDir } from '../core/fs.js';
 import { validateTaskOutput } from '../core/contracts.js';
+import { openChatWindow } from './chatWindow.js';
 import { AgentTimeoutError } from './types.js';
 import type { AgentRequest, AgentResult } from '../core/types.js';
 
@@ -30,7 +31,8 @@ function renderSessionCommand(req: AgentRequest, promptFile: string, out?: strin
     .replaceAll('{cwd}', req.cwd);
 }
 
-export async function runSessionAgent(req: AgentRequest): Promise<AgentResult> {
+/** The person's chat does the work. Each role gets a chat of its own, so none fills up or reviews its own work. */
+export async function runSessionAgent(req: AgentRequest, openWindow = openChatWindow): Promise<AgentResult> {
   ensureDir(req.logDir);
   const promptFile = path.join(req.logDir, `prompt-${req.role}-${Date.now()}.md`);
   fs.writeFileSync(promptFile, req.prompt, 'utf8');
@@ -38,30 +40,35 @@ export async function runSessionAgent(req: AgentRequest): Promise<AgentResult> {
   const beforeMtime = out ? statMtime(out) : 0;
   const beforeText = out ? readText(out) : '';
   const sessionCommand = renderSessionCommand(req, promptFile, out);
+  const handoffFile = req.handoff?.(`${req.role}: in a new chat, read ${promptFile} and follow it.${out ? ` It writes ${out}` : ''}`);
   const instruction = [
     `# ds-factory session handoff`,
     ``,
     `Role: ${req.role}`,
-    `Harness mode: session (in-session). No external CLI agent was spawned.`,
+    `This chat is only for this role.`,
+    ...(handoffFile ? [`Where the job stands: ${handoffFile}`] : []),
     ``,
     `## What to do`,
     `1. Read the role prompt: ${promptFile}`,
     `2. Follow it exactly.`,
     out ? `3. Write the required artifact to: ${out}` : `3. Produce the artifact described in the prompt.`,
-    `4. When the artifact is saved, ds-factory will continue automatically.`,
-    ...(sessionCommand ? ['', '## Suggested command', '```sh', sessionCommand, '```'] : []),
+    `4. Then stop. Do not start the next role and do not run ds-factory: it notices the saved file and continues in a new chat.`,
     ``,
     `Prompt file: ${promptFile}`,
     ...(out ? [`Expected output: ${out}`] : []),
   ].join('\n');
   const instructionFile = path.join(req.logDir, `session-${req.role}-${Date.now()}.md`);
   fs.writeFileSync(instructionFile, instruction, 'utf8');
+  const opened = req.openChat === true && (await openWindow(req, instructionFile, sessionCommand));
   console.log([
     '',
     `[ds-factory] SESSION MODE (${req.role})`,
+    opened
+      ? `[ds-factory] Opened a new chat window for this role. Do not do its work in this chat.`
+      : `[ds-factory] Open a new chat for this role and paste: Read ${instructionFile} and follow it exactly.`,
     `[ds-factory] Prompt: ${promptFile}`,
     ...(out ? [`[ds-factory] Output: ${out}`] : []),
-    ...(sessionCommand ? [`[ds-factory] Command: ${sessionCommand}`] : []),
+    ...(sessionCommand && !opened ? [`[ds-factory] Command: ${sessionCommand}`] : []),
     `[ds-factory] Waiting for artifact...`,
   ].join('\n'));
 

@@ -901,7 +901,7 @@ test('e2e references violation: planner touching docs/references escalates; rest
   }
 });
 
-test('e2e worktree violation: non-builder role changing the worktree escalates; retry resumes', async () => {
+test('e2e worktree violation: non-builder role changing the worktree twice escalates; the worktree is clean and retry resumes', async () => {
   const env = createTestEnv('ds-factory-e2e-');
   try {
     const repo = createFixtureRepo(env, { delivery: 'local' });
@@ -920,17 +920,16 @@ test('e2e worktree violation: non-builder role changing the worktree escalates; 
       assert.equal(cur.resumeStage, 'design');
       assert.match(cur.error ?? '', /worktree-modified: a non-builder role changed the git worktree/);
       assert.equal(cur.round, 1);
-      assert.ok(fs.existsSync(stray));
-      assert.deepEqual(rolesOf(env), ['intake', 'planner', 'designer']);
+      assert.equal(fs.existsSync(stray), false);
+      assert.deepEqual(rolesOf(env), ['intake', 'planner', 'designer', 'designer']);
 
-      fs.rmSync(stray);
       env.writeControl({});
       await retryJob(repo, id);
       await drive(repo, id);
       cur = readJob(repo, id);
       assert.equal(cur.stage, 'design-review');
       assert.equal(cur.round, 1);
-      assert.equal(roleInvocations(env, 'designer').length, 2);
+      assert.equal(roleInvocations(env, 'designer').length, 3);
       assert.equal(fs.existsSync(stray), false);
     });
   } finally {

@@ -4,12 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { commitAll, createFixtureRepo, createTestEnv, gitOk, gitRun, SAMPLE_BRIEF, writeOutsideFile, type TestEnv } from './helpers.js';
-import { createBriefJob } from '../src/commands/brief.js';
+import { commitAll, createTestEnv, gitOk, gitRun, type TestEnv } from './helpers.js';
+import { agent, brief, drive, NOTES, PNG, roles, TASK, toSpec, withRepo, write } from './agent.js';
 import { approveJob, feedbackJob, redesignJob, retryJob } from '../src/commands/actions.js';
 import { migrateLayout } from '../src/commands/migrate-layout.js';
 import { runCli } from '../src/cli.js';
-import { runFactory } from '../src/core/engine.js';
 import { createJob, jobDir, loadJob, resolveJob, saveJob } from '../src/core/jobs.js';
 import { parseDecision, parseVerdict } from '../src/core/contracts.js';
 import { validateConfig } from '../src/core/config.js';
@@ -20,91 +19,7 @@ import { buildPrompt } from '../src/prompts.js';
 import { runSessionAgent } from '../src/adapters/session.js';
 import { runGh } from '../src/sources/github.js';
 import { startDashboard } from '../src/dashboard/server.js';
-import type { AgentRequest, AgentResult, Job, PlanTask, Role } from '../src/core/types.js';
-
-const PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-  'base64',
-);
-const TASK: PlanTask = {
-  id: 'T1',
-  title: 'Home page',
-  goal: 'Design it',
-  deliverable: 'Previews',
-  tool: 'pen.dev',
-  done_when: 'Preview exists',
-  app_routes: ['/'],
-};
-const NOTES = '## Summary\n- designed\n\nSource: https://pen.dev/x\nReferences used: none\n';
-
-type Script = Partial<Record<Role, (req: AgentRequest, normal: () => void) => void>>;
-
-function write(file: string, content: string | Buffer): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, content);
-}
-
-/** In-process agent: does the normal work for each role unless the script overrides it. */
-function agent(script: Script = {}, calls: AgentRequest[] = []): (req: AgentRequest) => Promise<AgentResult> {
-  return async (req) => {
-    calls.push(req);
-    const out = req.outputPath!;
-    const normal = (): void => {
-      switch (req.role) {
-        case 'intake':
-          return write(out, '## Summary\n- ok\n\n```json\n{"decision":"ACCEPT","risk":"low","surfaces":["ui"],"scope":"s","design_kind":"extend"}\n```\n');
-        case 'planner':
-          return write(out, `## Summary\n- plan\n\n\`\`\`json\n${JSON.stringify({ tasks: [TASK] })}\n\`\`\`\n`);
-        case 'designer':
-          write(path.join(path.dirname(out), 'previews', '01.png'), PNG);
-          return write(out, NOTES);
-        case 'spec-writer':
-          return write(out, `## Summary\n- spec\n\nDesign hash: ${req.prompt.match(/Approved design hash: ([0-9a-f]{64})/)![1]}\n`);
-        case 'builder':
-          write(path.join(req.cwd, 'src', 'app.txt'), `built ${calls.length}\n`);
-          commitAll(req.cwd, 'feat: build');
-          return write(out, '## Summary\n- built\n');
-        case 'approver':
-          return write(out, '## Summary\n- ready\n\nDECISION: APPROVE\n');
-        default:
-          return write(out, '## Summary\n- fine\n\nVERDICT: PASS\n');
-      }
-    };
-    const custom = script[req.role];
-    if (custom) custom(req, normal);
-    else normal();
-    return { text: 'done' };
-  };
-}
-
-async function withRepo(fn: (repo: string, env: TestEnv) => Promise<void>, opts: Parameters<typeof createFixtureRepo>[1] = {}): Promise<void> {
-  const env = createTestEnv('ds-factory-loop-');
-  try {
-    await env.run(async () => fn(createFixtureRepo(env, { checks: [], ...opts }), env));
-  } finally {
-    env.cleanup();
-  }
-}
-
-async function drive(repo: string, id: string, runAgent = agent()): Promise<Job> {
-  await runFactory(repo, { jobQuery: id, deps: { runAgent } });
-  return loadJob(repo, id);
-}
-
-function brief(repo: string, env: TestEnv): string {
-  return createBriefJob(repo, writeOutsideFile(env, 'brief.md', SAMPLE_BRIEF)).id;
-}
-
-/** Plan and design approved by the human; the job is queued at "spec". */
-async function toSpec(repo: string, id: string, runAgent = agent()): Promise<void> {
-  await drive(repo, id, runAgent);
-  await approveJob(repo, id);
-  await drive(repo, id, runAgent);
-  await approveJob(repo, id);
-  assert.equal(loadJob(repo, id).stage, 'spec');
-}
-
-const roles = (calls: AgentRequest[]): Role[] => calls.map((c) => c.role);
+import type { AgentRequest, Job, PlanTask, Role } from '../src/core/types.js';
 
 /** A job folder + worktree that is ready for the gate, without running the engine. */
 async function gateReady(repo: string, env: TestEnv): Promise<{ job: Job; dir: string; wt: string }> {
