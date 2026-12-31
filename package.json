@@ -1,6 +1,6 @@
 {
   "name": "ds-factory",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Tiny local runtime that turns UI/UX requests into human-approved designs and reviewed front-end changes.",
   "type": "module",
   "bin": {

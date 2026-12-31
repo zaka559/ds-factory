@@ -21,7 +21,7 @@ Small local runtime for UI/UX design + front-end delivery. Agents do the work; t
 Run this in your project folder. It installs the ready-built package from this public repository, so you need no clone, build step or GitHub account.
 
 ```sh
-npm install --save-dev https://github.com/zaka559/ds-factory/raw/main/release/ds-factory-0.4.1.tgz
+npm install --save-dev https://github.com/zaka559/ds-factory/raw/main/release/ds-factory-0.5.0.tgz
 npx playwright install chromium
 npx ds-factory --version
 ```
@@ -57,7 +57,7 @@ Nothing is written until you choose "Write files". Init then runs `doctor` and l
 ```sh
 mkdir my-app && cd my-app
 npm init -y
-npm install --save-dev https://github.com/zaka559/ds-factory/raw/main/release/ds-factory-0.4.1.tgz
+npm install --save-dev https://github.com/zaka559/ds-factory/raw/main/release/ds-factory-0.5.0.tgz
 npx playwright install chromium
 npx ds-factory init --new --base dev
 ```
