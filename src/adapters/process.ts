@@ -7,6 +7,8 @@ interface ProcessOptions {
   timeoutMs?: number;
   env?: Record<string, string | undefined>;
   shell?: boolean;
+  /** Called with the output while the command runs. */
+  onStdout?: (chunk: string) => void;
 }
 
 interface ProcessResult {
@@ -142,7 +144,9 @@ export function spawnCommand(command: string, args: string[], opts: ProcessOptio
     };
 
     child.stdout?.on('data', (d: Buffer | string) => {
-      stdout += d.toString();
+      const chunk = d.toString();
+      stdout += chunk;
+      opts.onStdout?.(chunk);
     });
     child.stderr?.on('data', (d: Buffer | string) => {
       stderr += d.toString();

@@ -9,7 +9,7 @@ import { createBriefJob } from './commands/brief.js';
 import { jobType, listJobs, loadJob, resolveJob } from './core/jobs.js';
 import { isGitRepo, repoRootOf } from './core/git.js';
 import { parseJobType, parsePlan } from './core/contracts.js';
-import { runFactory } from './core/engine.js';
+import { needsDirections, runFactory } from './core/engine.js';
 import { JOBS_REL } from './core/config.js';
 import {
   approveJob,
@@ -17,12 +17,16 @@ import {
   redesignJob,
   rejectJob,
   replyJob,
+  addArtwork,
   requestChanges,
   retryJob,
 } from './commands/actions.js';
 import { startDashboard } from './dashboard/server.js';
 import { writeHandoff } from './commands/handoff.js';
 import { migrateLayout } from './commands/migrate-layout.js';
+import { artworkOf, lookOf } from './core/artwork.js';
+import { iconTitle } from './core/icons.js';
+import { criticText, DIRECTIONS } from './core/directions.js';
 import { TERMINAL_STAGES, type Job, type JobType } from './core/types.js';
 
 interface CliIO {
@@ -39,7 +43,8 @@ Usage:
   ds-factory brief <file> [--title <title>] [--type design|develop]
   ds-factory run [job|issue]
   ds-factory status [job] [--json]
-  ds-factory approve <job> [--note "..."]
+  ds-factory approve <job> [--pick A|B|C] [--note "..."]
+  ds-factory artwork <job> [<name> <picture file>]
   ds-factory request-changes <job> -m "..." [--type design|develop]
   ds-factory feedback <job> -m "..."
   ds-factory redesign <job> -m "..." [--type design|develop]
@@ -53,6 +58,7 @@ Usage:
 
 Human checkpoints:
   Approve the plan at plan-review, then approve each design task at design-review.
+  For a new look you first pick one of three rough directions at direction-review.
   The last task approval is design sign-off. Approvals work only through this CLI
   or the local dashboard, never through GitHub comments.
 
@@ -81,7 +87,7 @@ Full guide: see the package README.md.
 `;
 
 /** Refused when DS_FACTORY_AGENT is set (see agentEnv). A guard rail, not a sandbox. */
-const HUMAN_COMMANDS = new Set(['init', 'approve', 'request-changes', 'feedback', 'redesign', 'retry', 'reject', 'reply', 'dashboard']);
+const HUMAN_COMMANDS = new Set(['init', 'approve', 'artwork', 'request-changes', 'feedback', 'redesign', 'retry', 'reject', 'reply', 'dashboard']);
 
 interface ParsedArgs {
   positionals: string[];
@@ -178,9 +184,20 @@ function repoRootForStatus(cwd: string): string {
   return repoRootOf(cwd);
 }
 
+/** What the plan needs pictures for, and what became of each. */
+function artworkLines(repoRoot: string, job: Job): string[] {
+  return artworkOf(repoRoot, path.join(repoRoot, JOBS_REL, job.id)).map(
+    (a) => `${a.name} (${a.size}): ${a.shows} - ${a.path ? path.relative(repoRoot, a.path).replaceAll('\\', '/') : 'missing'}`,
+  );
+}
+
 function stageHint(job: Job): string[] {
   const lines: string[] = [];
   switch (job.stage) {
+    case 'direction-review':
+      lines.push(`Compare the three directions: .ds-factory/jobs/${job.id}/design/directions/`);
+      lines.push(`Next: ds-factory approve ${job.id} --pick A  (or B, C)  OR  ds-factory request-changes ${job.id} -m "..."`);
+      break;
     case 'plan-review':
       lines.push(`Review plan: .ds-factory/jobs/${job.id}/plan.md`);
       lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
@@ -212,7 +229,7 @@ function stageHint(job: Job): string[] {
   return lines;
 }
 
-function printStatus(job: Job): string[] {
+function printStatus(repoRoot: string, job: Job): string[] {
   const lines: string[] = [];
   lines.push(`${job.id} — ${job.title}`);
   lines.push(`  stage: ${job.stage} (round ${job.round})`);
@@ -225,6 +242,14 @@ function printStatus(job: Job): string[] {
   if (approved.length || job.stage === 'design-review' || job.stage === 'design') {
     lines.push(`  design task index: ${job.taskIndex + 1}  approved tasks: ${approved.length ? approved.join(', ') : 'none'}`);
   }
+  if (job.direction) lines.push(`  direction: ${job.direction.id} (${job.direction.name})`);
+  if (['plan-review', 'direction-review', 'design-review'].includes(job.stage)) for (const line of artworkLines(repoRoot, job)) lines.push(`  picture: ${line}`);
+  if (job.stage === 'plan-review') {
+    const look = lookOf(path.join(repoRoot, JOBS_REL, job.id));
+    if (look.icons) lines.push(`  icons: ${iconTitle(look.icons)}`);
+    if (look.effect) lines.push(`  effect: ${look.effect.where} - ${look.effect.looks}`);
+  }
+  if (job.stage === 'design-review' && job.critic) lines.push(`  critic: ${criticText(job.critic)}`);
   if (job.planHash) lines.push(`  plan hash: ${job.planHash.slice(0, 16)}…`);
   if (job.designHash) lines.push(`  design hash: ${job.designHash.slice(0, 16)}…`);
   if (job.prUrl) lines.push(`  PR: ${job.prUrl}`);
@@ -320,7 +345,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         for (const entry of result.processed) {
           const job = loadJob(result.repoRoot, entry.jobId);
           io.out('');
-          for (const line of printStatus(job)) io.out(line);
+          for (const line of printStatus(result.repoRoot, job)) io.out(line);
         }
         return 0;
       }
@@ -332,7 +357,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         if (query) {
           const job = resolveJob(root, query);
           if (json) io.out(JSON.stringify(job, null, 2));
-          else for (const line of printStatus(job)) io.out(line);
+          else for (const line of printStatus(root, job)) io.out(line);
           return 0;
         }
         const jobs = listJobs(root);
@@ -353,15 +378,29 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         return 0;
       }
       case 'approve': {
-        const parsed = parseArgs(rest, new Set(['--note', '--approver']));
+        const parsed = parseArgs(rest, new Set(['--note', '--approver', '--pick']));
         const query = requirePositional(parsed, 0, 'job id');
         const note = parsed.flags['--note'];
         const approver = parsed.flags['--approver'];
         const res = await approveJob(process.cwd(), query, {
           ...(typeof note === 'string' ? { note } : {}),
           ...(typeof approver === 'string' ? { approver } : {}),
+          ...(typeof parsed.flags['--pick'] === 'string' ? { pick: parsed.flags['--pick'] } : {}),
         });
         io.out(res.message);
+        return 0;
+      }
+      case 'artwork': {
+        const parsed = parseArgs(rest, new Set());
+        const query = requirePositional(parsed, 0, 'job id');
+        const root = repoRootForStatus(process.cwd());
+        const name = parsed.positionals[1];
+        if (!name) {
+          const lines = artworkLines(root, resolveJob(root, query));
+          for (const line of lines.length ? lines : ['The plan asks for no pictures.']) io.out(line);
+          return 0;
+        }
+        io.out((await addArtwork(root, query, name, fs.readFileSync(path.resolve(requirePositional(parsed, 2, 'picture file'))))).message);
         return 0;
       }
       case 'request-changes': {
@@ -444,6 +483,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         io.out(`Stage: ${job.stage}`);
         const next: string[] = [];
         if (job.stage === 'plan-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
+        else if (job.stage === 'direction-review') next.push(`ds-factory approve ${job.id} --pick A`, `ds-factory request-changes ${job.id} -m "..."`);
         else if (job.stage === 'design-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
         else if (job.stage === 'needs-info') next.push(`ds-factory reply ${job.id} -m "..."`);
         else if (job.stage === 'needs-human') next.push(`ds-factory retry ${job.id}`, `ds-factory feedback ${job.id} -m "..."`);
@@ -452,10 +492,10 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         if (job.stage === 'plan') io.out(`Expected output: ${path.join(dir, 'plan.md')}`);
         if (job.stage === 'design') {
           const plan = fs.existsSync(path.join(dir, 'plan.md')) ? parsePlan(fs.readFileSync(path.join(dir, 'plan.md'), 'utf8')) : [];
-          const task = plan[job.taskIndex];
+          const task = needsDirections(job, dir) ? DIRECTIONS : plan[job.taskIndex]?.id;
           if (task) {
-            io.out(`Expected notes: ${path.join(dir, 'design', task.id, 'notes.md')}`);
-            io.out(`Expected previews: ${path.join(dir, 'design', task.id, 'previews')}`);
+            io.out(`Expected notes: ${path.join(dir, 'design', task, 'notes.md')}`);
+            io.out(`Expected previews: ${path.join(dir, 'design', task, 'previews')}`);
           }
         }
         if (job.stage === 'spec') io.out(`Expected output: ${path.join(dir, 'spec.md')}`);

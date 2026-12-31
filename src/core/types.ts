@@ -25,6 +25,7 @@ export type Stage =
   | 'plan'
   | 'plan-review'
   | 'design'
+  | 'direction-review'
   | 'design-review'
   | 'spec'
   | 'build'
@@ -51,6 +52,7 @@ export const RUNNABLE_STAGES: Stage[] = [
 export const WAITING_STAGES: Stage[] = [
   'needs-info',
   'plan-review',
+  'direction-review',
   'design-review',
   'needs-human',
 ];
@@ -91,6 +93,12 @@ export interface ProjectSection {
 export interface DesignSection {
   tool: string;
   notes: string;
+  /** Tokens for one design task before ds-factory asks how to go on. Default: MAX_TASK_TOKENS in engine.ts. */
+  max_tokens?: number;
+  /** false = design at once, without three rough directions to choose from. */
+  directions?: boolean;
+  /** How often the critic may send a design back before the person sees it. 0 = no critic. Default: CRITIC_ROUNDS in engine.ts. */
+  critic_rounds?: number;
 }
 
 export interface ProjectConfig {
@@ -141,6 +149,26 @@ interface UsageRecord {
   costUsd?: number;
 }
 
+/** One of the rough layouts that the person chooses from. */
+export interface Direction {
+  id: 'A' | 'B' | 'C';
+  name: string;
+  idea: string;
+}
+
+/** Where the check of the current design task stands, so that a stopped run goes on in the right place. */
+export interface CriticState {
+  task: string;
+  /** How often the design went back. */
+  sent: number;
+  next: 'critic' | 'designer' | 'human';
+  passed?: boolean;
+  /** The last findings were not corrected, because the token limit was reached. */
+  open?: boolean;
+  /** Why the critic could not check the design. */
+  problem?: string;
+}
+
 export interface Job {
   id: string;
   title: string;
@@ -165,6 +193,11 @@ export interface Job {
   typeBy?: 'you' | 'intake';
   typeReason?: string;
   planHash?: string;
+  /** The direction that the person picked. */
+  direction?: Direction & { note?: string };
+  critic?: CriticState;
+  /** Pictures that the person added. The others were made by the designer. */
+  ownArtwork?: string[];
   taskIndex: number;
   taskApprovals: Record<string, string>;
   designHash?: string;
@@ -194,20 +227,43 @@ export interface AgentUsage {
   costUsd?: number;
 }
 
+/** A picture that the agent exported from the design tool. */
+export interface Picture {
+  shape: string;
+  data: Buffer;
+}
+
+/** What happened in a run, for harnesses that report every step. */
+export interface RunReport {
+  steps: number;
+  tokens: number;
+  costUsd: number;
+  /** Messages of the agent, in order. */
+  texts: string[];
+  pictures: Picture[];
+  error?: string;
+  /** The provider refuses more work for now, so trying again at once is useless. */
+  limited?: boolean;
+}
+
 export interface AgentResult {
   text: string;
   sessionId?: string;
   usage?: AgentUsage;
+  report?: RunReport;
 }
 
 export interface AgentRequest {
   role: Role;
+  /** Design task, for the name of the log. */
+  taskId?: string;
   prompt: string;
   cwd: string;
   harness: string;
   mode?: 'cli' | 'session';
   command: string;
   extraArgs: string[];
+  /** Only for runs that ds-factory starts itself. In chat mode the chat has its own model. */
   modelId: string;
   sessionCommand?: string;
   /** Chat mode: open a new window for this role. */

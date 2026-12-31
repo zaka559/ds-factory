@@ -31,6 +31,7 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
     /* given by the caller */
   } else if (job) {
     if (job.stage === 'plan-review') next.push(`Review plan: .ds-factory/jobs/${job.id}/plan.md`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
+    else if (job.stage === 'direction-review') next.push(`Compare the directions: .ds-factory/jobs/${job.id}/design/directions/`, `Then: ds-factory approve ${job.id} --pick A (or B, C) OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'design-review') next.push(`Review design: .ds-factory/jobs/${job.id}/design/`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'needs-info') next.push(`Reply: ds-factory reply ${job.id} -m "..."`);
     else if (job.stage === 'needs-human') next.push(`Inspect: ds-factory status ${job.id} --json`, `Then: ds-factory retry ${job.id} OR ds-factory feedback ${job.id} -m "..."`);

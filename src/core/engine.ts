@@ -1,17 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { IntakeResult, Job, PlanTask, Stage } from './types.js';
+import type { Direction, IntakeResult, Job, PlanTask, Role, Stage } from './types.js';
 import { ROLES, RUNNABLE_STAGES, WAITING_STAGES, TERMINAL_STAGES } from './types.js';
-import { loadConfig, resolveRole } from './config.js';
+import { loadConfig, REFERENCES_REL, resolveRole } from './config.js';
 import { jobDir, jobType, listJobs, loadJob, resolveJob, saveJob } from './jobs.js';
 import { writeFileAtomic } from './fs.js';
 import { createWorktree, ensureWorktree, headSha, isAncestor, isGitRepo, repoRootOf } from './git.js';
-import { sha256File } from './hash.js';
+import { listFilesRecursive, sha256File } from './hash.js';
+import { ARTWORK_DIR, artworkFile, artworkOf } from './artwork.js';
+import { DIRECTIONS, directionsTask } from './directions.js';
 import {
   MAX_PLAN_CODE_LINES,
+  DIRECTION_IDS,
   hasSummary,
+  missingReferenceNotes,
+  parseArtwork,
+  parseEffect,
+  parseIcons,
   parseDecision,
+  parseDirections,
   parseIntake,
   parsePlan,
   parseVerdict,
@@ -22,6 +30,7 @@ import {
 import { verifyDesignApprovals } from './approvals.js';
 import { approvedHashLine } from '../prompts.js';
 import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
+import { clearProgress, missingPreviews, noteProblem, readProgress, recoverStopped } from './progress.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
 import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
 import { acquireRunLock, withJobLockAsync } from './lock.js';
@@ -54,7 +63,7 @@ export function syncGithubLabels(repoRoot: string, job: Job, prevStage: Stage | 
   const add: string[] = [];
   const remove: string[] = [];
   const has = (s: Stage | undefined, name: string): boolean => s === name;
-  const designStage = (s: Stage | undefined): boolean => s === 'plan-review' || s === 'design-review';
+  const designStage = (s: Stage | undefined): boolean => s === 'plan-review' || s === 'direction-review' || s === 'design-review';
   if (has(job.stage, 'needs-info') && prevStage !== 'needs-info') add.push(LABEL_NEEDS_INFO);
   if (prevStage === 'needs-info' && job.stage !== 'needs-info') remove.push(LABEL_NEEDS_INFO);
   if (designStage(job.stage) && !designStage(prevStage)) add.push(LABEL_NEEDS_DESIGN);
@@ -128,6 +137,39 @@ interface SingleResult<T> {
   value?: T;
   violation?: string;
   error?: string;
+  /** A limit ended the work, not a mistake of the agent. */
+  stop?: 'usage-limit' | 'token-limit';
+  question?: string;
+}
+
+/** Most design tasks need less than half of this. */
+const MAX_TASK_TOKENS = 3_000_000;
+/** For harnesses that do not count tokens. */
+const MAX_CONVERSATIONS = 10;
+/** How often the critic may send a design back before the person sees it. */
+export const CRITIC_ROUNDS = 2;
+
+/** What one design task has used, over all its corrections. */
+interface Spent {
+  tokens: number;
+  conversations: number;
+}
+
+/** Says which model works, because a run that was started from a chat may still use the models of the config. */
+function modelLine(job: Job, role: Role): string {
+  const { mode, harnessName, modelId } = resolveRole(job.config, role);
+  return mode === 'cli' ? `${role} runs with ${modelId} (${harnessName}, from the config)` : `${role} runs with the model of its own chat (${harnessName})`;
+}
+
+const millions = (tokens: number): string => `${(tokens / 1_000_000).toFixed(1)} million`;
+
+/** Hands a run that did not work to the person. A retry starts the same stage again. */
+function escalateRun(repoRoot: string, job: Job, res: SingleResult<unknown>, resumeStage: Stage): void {
+  escalate(repoRoot, job, res.stop ?? (res.violation ? 'agent-violation' : 'agent-error'), {
+    error: res.violation ?? res.error,
+    ...(res.question ? { question: res.question } : {}),
+    resumeStage,
+  });
 }
 
 async function runSingleWithValidation<T>(
@@ -137,23 +179,52 @@ async function runSingleWithValidation<T>(
   deps: EngineDeps,
   validate: () => T,
   log: (line: string) => void,
+  spent: Spent = { tokens: 0, conversations: 0 },
 ): Promise<SingleResult<T>> {
   let lastError = '';
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt > 0) log(`[${job.id}] retrying ${spec.role} once after failure: ${lastError.split('\n')[0]}`);
+  let attempt = 0;
+  let failed = false;
+  const maxTokens = job.config.design.max_tokens ?? MAX_TASK_TOKENS;
+  while (attempt < 2) {
+    const task = spec.role === 'designer' ? spec.task?.id : undefined;
+    // Correcting a file costs little, so a finished design is not held up by the limit.
+    if (task && !spec.fix && (spent.tokens >= maxTokens || spent.conversations >= MAX_CONVERSATIONS)) {
+      return {
+        ok: false,
+        stop: 'token-limit',
+        error: `Design task ${task}: ${spent.conversations} conversations, ${spent.tokens} tokens, limit ${maxTokens} (design.max_tokens in .ds-factory/config.yaml, for new jobs).${lastError ? `\nLast problem: ${lastError}` : ''}`,
+        question: `Design task ${task} used ${millions(spent.tokens)} tokens and is not finished. Its progress is saved. Do you want to go on? A retry continues where it stopped, with the same limit again.`,
+      };
+    }
+    if (failed) log(`[${job.id}] retrying ${spec.role} once after failure: ${lastError.split('\n')[0]}`);
+    failed = false;
+    log(`[${job.id}] ${modelLine(job, spec.role)}`);
     const batch = await runAgentSpecs(repoRoot, job, [spec], deps);
+    spent.tokens += batch.outcomes[0]?.usage?.tokens ?? 0;
+    spent.conversations += 1;
     for (const note of batch.notes) log(`[${job.id}] ${note}`);
     if (batch.violation) {
       if (!batch.restored || attempt > 0) return { ok: false, violation: batch.violation, error: batch.violation };
       lastError = batch.violation;
       spec.refused = batch.violation;
       spec.fix = false;
+      attempt += 1;
+      failed = true;
       continue;
     }
     const outcome = batch.outcomes[0];
+    if (outcome?.ok && outcome.unfinished) {
+      log(`[${job.id}] ${spec.role} goes on with ${task} in a new conversation (${millions(spent.tokens)} tokens so far)`);
+      delete spec.sessionId;
+      spec.fix = false;
+      continue;
+    }
     if (!outcome || !outcome.ok) {
       lastError = outcome?.error ?? `${spec.role} produced no output`;
+      if (outcome?.limited) return { ok: false, stop: 'usage-limit', error: lastError };
       if (outcome?.final) break;
+      attempt += 1;
+      failed = true;
       // The session may be gone or too full. The next attempt starts a new one with the full prompt.
       delete spec.sessionId;
       if (spec.role === 'builder') delete job.builderSessionId;
@@ -170,6 +241,9 @@ async function runSingleWithValidation<T>(
       lastError = (err as Error).message;
       spec.refused = lastError;
       spec.fix = true;
+      if (task) noteProblem(jobDir(repoRoot, job.id), task, lastError);
+      attempt += 1;
+      failed = true;
     }
   }
   return { ok: false, error: lastError || `${spec.role} failed` };
@@ -197,10 +271,7 @@ async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (
     },
     log,
   );
-  if (!res.ok || !res.value) {
-    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'intake' });
-    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'intake' });
-  }
+  if (!res.ok || !res.value) return escalateRun(repoRoot, job, res, 'intake');
   const intake = res.value;
   if (intake.decision === 'ACCEPT') {
     const wt = worktreeAbs(repoRoot, job);
@@ -295,15 +366,22 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
       const tasks = parsePlan(md);
       const noTool = jobType(job) === 'design' ? tasks.find((t) => !t.tool) : undefined;
       if (noTool) throw new Error(`task ${noTool.id} missing tool`);
+      if (jobType(job) === 'design') {
+        const references = path.join(repoRoot, REFERENCES_REL);
+        parseIcons(md);
+        parseEffect(md);
+        const lost = parseArtwork(md).find((a) => a.file && !artworkFile(repoRoot, dir, a));
+        if (lost) throw new Error(`artwork ${lost.name}: docs/references/${lost.file} is not a PNG, JPG or WebP picture. Leave "file" out when there is no such picture`);
+        const silent = missingReferenceNotes(md, listFilesRecursive(references));
+        if (silent.length > 0) throw new Error(`"## References" in plan.md says nothing about: ${silent.join(', ')}`);
+      }
       return tasks;
     },
     log,
   );
-  if (!res.ok || !res.value) {
-    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'plan' });
-    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'plan' });
-  }
+  if (!res.ok || !res.value) return escalateRun(repoRoot, job, res, 'plan');
   const tasks = res.value;
+  clearProgress(dir); // the tasks may be different ones now
   transition(repoRoot, job, 'plan-review');
   ghComment(
     repoRoot,
@@ -315,6 +393,91 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
       '',
       `Approve locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``,
     ].join('\n'),
+  );
+}
+
+/** Pictures that nobody added yet may be made by the designer, but only in its first run. */
+function missingArtwork(repoRoot: string, dir: string): string[] {
+  return artworkOf(repoRoot, dir).filter((a) => !a.path).map((a) => `${ARTWORK_DIR}/${a.name}.*`);
+}
+
+/** The notes and pictures of a design task, or of the three directions. */
+function checkDesignFiles(dir: string, id: string): string {
+  const name = id === DIRECTIONS ? 'The three directions' : `Design task ${id}`;
+  const taskDir = path.join(dir, 'design', id);
+  const missing = missingPreviews(dir, id);
+  if (missing.length > 0) throw new Error(`${name} previews are missing: ${missing.join('; ')}`);
+  const check = validateTaskOutput(taskDir);
+  if (!check.ok) throw new Error(`${name} output is invalid: ${check.errors.join('; ')}`);
+  const notes = fs.readFileSync(path.join(taskDir, 'notes.md'), 'utf8');
+  const notesCheck = validateDesignNotes(notes);
+  if (!notesCheck.ok) throw new Error(`${name} notes are invalid: ${notesCheck.errors.join('; ')}`);
+  return notes;
+}
+
+/** Only a new look has something to choose, and only before anything was designed. */
+export function needsDirections(job: Job, dir: string): boolean {
+  return (
+    (job.designKind === 'new' || job.designKind === 'redesign') &&
+    job.config.design.directions !== false &&
+    !job.direction &&
+    job.taskIndex === 0 &&
+    Object.keys(job.taskApprovals).length === 0 &&
+    !fs.existsSync(path.join(dir, 'design', 'T1', 'notes.md'))
+  );
+}
+
+async function handleDirections(repoRoot: string, job: Job, tasks: PlanTask[], deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  const dir = jobDir(repoRoot, job.id);
+  const rel = `design/${DIRECTIONS}`;
+  if (recoverStopped(dir, DIRECTIONS)) log(`[${job.id}] ds-factory was stopped while the directions were made; the designer goes on from there`);
+  if (!readProgress(dir, DIRECTIONS)) clearProgress(dir, DIRECTIONS);
+  const res = await runSingleWithValidation<Direction[]>(
+    repoRoot,
+    job,
+    {
+      role: 'designer',
+      allowed: [`${rel}/notes.md`, `${rel}/previews/**`, `${rel}/*.pen`, ...missingArtwork(repoRoot, dir)],
+      task: directionsTask(tasks[0]),
+      tasks,
+      outputHint: path.join(dir, 'design', DIRECTIONS, 'notes.md'),
+    },
+    deps,
+    () => {
+      const directions = parseDirections(checkDesignFiles(dir, DIRECTIONS));
+      const shown = new Set(fs.readdirSync(path.join(dir, 'design', DIRECTIONS, 'previews')).map((f) => path.parse(f).name));
+      const unseen = DIRECTION_IDS.filter((id) => !shown.has(id));
+      if (unseen.length > 0) throw new Error(`The pictures of the three directions must be named A.png, B.png and C.png. Missing: ${unseen.join(', ')}`);
+      return directions;
+    },
+    log,
+  );
+  if (!res.ok || !res.value) return escalateRun(repoRoot, job, res, 'design');
+  clearProgress(dir, DIRECTIONS);
+  transition(repoRoot, job, 'direction-review');
+  ghComment(
+    repoRoot,
+    job,
+    ['ds-factory made three design directions. A human picks one before the design is finished.', '', ...res.value.map((d) => `- **${d.id}: ${d.name}** ${d.idea}`), '', `Pick locally: \`ds-factory approve ${job.id} --pick A\` (or B, C)`].join('\n'),
+  );
+}
+
+const critiqueRel = (taskId: string, round: number): string => `design/${taskId}/critique-${round}.md`;
+
+/** A second pair of eyes before the person. */
+async function runCritic(repoRoot: string, job: Job, task: PlanTask, tasks: PlanTask[], rel: string, deps: EngineDeps, log: (line: string) => void): Promise<SingleResult<'PASS' | 'CHANGES'>> {
+  const file = path.join(jobDir(repoRoot, job.id), rel);
+  return runSingleWithValidation(
+    repoRoot,
+    job,
+    { role: 'reviewer-design', allowed: [rel], task, tasks, outputHint: file },
+    deps,
+    () => {
+      const md = fs.readFileSync(file, 'utf8');
+      if (!hasSummary(md)) throw new Error(`${path.basename(file)} must contain a "## Summary" heading`);
+      return parseVerdict(md);
+    },
+    log,
   );
 }
 
@@ -330,32 +493,41 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
   if (!task) {
     return escalate(repoRoot, job, 'plan-invalid', { error: `taskIndex ${job.taskIndex} is outside the plan (${tasks.length} tasks)` });
   }
+  if (needsDirections(job, dir)) return handleDirections(repoRoot, job, tasks, deps, log);
   const taskDir = path.join(dir, 'design', task.id);
-  const res = await runSingleWithValidation<true>(
-    repoRoot,
-    job,
-    {
-      role: 'designer',
-      // Pencil keeps the editable design in a .pen file, which the config notes ask to save here.
-      allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`, `design/${task.id}/*.pen`],
-      task,
-      tasks,
-      outputHint: path.join(taskDir, 'notes.md'),
-    },
-    deps,
-    () => {
-      const check = validateTaskOutput(taskDir);
-      if (!check.ok) throw new Error(`Design task ${task.id} output is invalid: ${check.errors.join('; ')}`);
-      const notes = fs.readFileSync(path.join(taskDir, 'notes.md'), 'utf8');
-      const notesCheck = validateDesignNotes(notes);
-      if (!notesCheck.ok) throw new Error(`Design task ${task.id} notes are invalid: ${notesCheck.errors.join('; ')}`);
-      return true;
-    },
-    log,
-  );
-  if (!res.ok) {
-    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'design' });
-    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'design' });
+  const maxRounds = job.config.design.critic_rounds ?? CRITIC_ROUNDS;
+  const spent: Spent = { tokens: 0, conversations: 0 };
+  if (job.critic?.task !== task.id) {
+    job.critic = { task: task.id, sent: 0, next: 'designer' };
+    // Remarks about an earlier version of this design.
+    if (fs.existsSync(taskDir)) for (const f of fs.readdirSync(taskDir)) if (/^critique-\d+\.md$/.test(f)) fs.rmSync(path.join(taskDir, f));
+  }
+  const critic = job.critic;
+  while (critic.next !== 'human') {
+    if (critic.next === 'designer') {
+      const res = await runDesigner(repoRoot, job, task, tasks, deps, log, spent);
+      if (!res.ok) return escalateRun(repoRoot, job, res, 'design');
+      critic.next = critic.sent < maxRounds ? 'critic' : 'human';
+    } else {
+      log(`[${job.id}] the critic looks at ${task.id}`);
+      const rel = critiqueRel(task.id, critic.sent + 1);
+      const res = await runCritic(repoRoot, job, task, tasks, rel, deps, log);
+      // The design is finished, so a critic that fails must not hold it up. Files that changed are another matter.
+      if (res.violation) return escalateRun(repoRoot, job, res, 'design');
+      if (!res.ok) {
+        critic.problem = (res.error ?? 'unknown').split('\n')[0].slice(0, 300);
+        fs.rmSync(path.join(dir, rel), { force: true });
+        log(`[${job.id}] the critic could not check ${task.id}: ${critic.problem}`);
+      } else if (res.value === 'CHANGES') {
+        critic.sent += 1;
+        log(`[${job.id}] the critic sent ${task.id} back (${critic.sent} of at most ${maxRounds})`);
+      } else critic.passed = true;
+      // Above the limit there is no correction, but a finished design that the person can judge.
+      const affordable = spent.tokens < (job.config.design.max_tokens ?? MAX_TASK_TOKENS);
+      critic.next = res.ok && res.value === 'CHANGES' && affordable ? 'designer' : 'human';
+      if (res.value === 'CHANGES') critic.open = !affordable;
+    }
+    saveJob(repoRoot, job);
   }
   transition(repoRoot, job, 'design-review');
   ghComment(
@@ -369,6 +541,38 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
       `Approve locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``,
     ].join('\n'),
   );
+}
+
+/** One version of a design task: the first one, or the corrections that the critic asked for. */
+async function runDesigner(repoRoot: string, job: Job, task: PlanTask, tasks: PlanTask[], deps: EngineDeps, log: (line: string) => void, spent: Spent): Promise<SingleResult<true>> {
+  const dir = jobDir(repoRoot, job.id);
+  const taskDir = path.join(dir, 'design', task.id);
+  const critique = job.critic?.sent ? path.join(dir, critiqueRel(task.id, job.critic.sent)) : '';
+  if (recoverStopped(dir, task.id)) log(`[${job.id}] ds-factory was stopped during ${task.id}; the designer goes on from there`);
+  // Without a note this is a new design or a revision, where older pictures would be wrong.
+  if (!readProgress(dir, task.id)) clearProgress(dir, task.id);
+  const res = await runSingleWithValidation<true>(
+    repoRoot,
+    job,
+    {
+      role: 'designer',
+      // Pencil keeps the editable design in a .pen file, which the config notes ask to save here.
+      allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`, `design/${task.id}/*.pen`, ...(job.direction || job.taskIndex > 0 ? [] : missingArtwork(repoRoot, dir))],
+      task,
+      tasks,
+      outputHint: path.join(taskDir, 'notes.md'),
+      ...(critique && fs.existsSync(critique) ? { critique: fs.readFileSync(critique, 'utf8').trim() } : {}),
+    },
+    deps,
+    () => {
+      checkDesignFiles(dir, task.id);
+      return true;
+    },
+    log,
+    spent,
+  );
+  if (res.ok) clearProgress(dir, task.id);
+  return res;
 }
 
 async function handleSpec(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
@@ -391,10 +595,7 @@ async function handleSpec(repoRoot: string, job: Job, deps: EngineDeps, log: (li
     },
     log,
   );
-  if (!res.ok) {
-    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'spec' });
-    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'spec' });
-  }
+  if (!res.ok) return escalateRun(repoRoot, job, res, 'spec');
   job.round = 1;
   transition(repoRoot, job, 'build');
 }
@@ -423,10 +624,7 @@ async function handleBuild(repoRoot: string, job: Job, deps: EngineDeps, log: (l
     },
     log,
   );
-  if (!res.ok) {
-    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'build' });
-    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'build' });
-  }
+  if (!res.ok) return escalateRun(repoRoot, job, res, 'build');
   transition(repoRoot, job, 'gate');
 }
 
@@ -541,6 +739,7 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       previousReview: lastReview(repoRoot, job, dir, r.key),
       ...(sessions[r.key] ? { sessionId: sessions[r.key], fix: true, refused: failures[r.key] } : refused ? { refused } : {}),
     }));
+    for (const spec of specs) log(`[${job.id}] ${modelLine(job, spec.role)}`);
     const batch = await runAgentSpecs(repoRoot, job, specs, deps);
     for (const note of batch.notes) log(`[${job.id}] ${note}`);
     if (batch.violation) {
@@ -611,8 +810,7 @@ async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: 
     log,
   );
   if (!res.ok || !res.value) {
-    if (res.violation) return escalate(repoRoot, job, 'agent-violation', { error: res.violation, resumeStage: 'approve' });
-    return escalate(repoRoot, job, 'agent-error', { error: res.error, resumeStage: 'approve' });
+    return escalateRun(repoRoot, job, res, 'approve');
   }
   if (res.value.decision === 'APPROVE') {
     transition(repoRoot, job, 'delivering');

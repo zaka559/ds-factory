@@ -80,9 +80,7 @@ Found:
   - OpenCode 2.2.6, 173 models, pencil, penpot connected
 
 There is no terminal to ask questions in, so nothing was written. Still open:
-  --mode          cli (ds-factory runs the agents), session (your chat)
-  --model-fast, --model-smart, --model-vision
-                  recommended: opencode/..., opencode/..., opencode/...
+  --mode          session (recommended), cli (ds-factory runs the agents, with the --model-... flags)
   --design-tool   penpot (connected), pencil (connected), figma (not connected)
   --delivery      local (recommended), github
   --base          auto (recommended) or a branch name
@@ -199,6 +197,8 @@ Added on 2026-12-31 at the user's request. In chat mode one chat played all role
 - `session.open: false` turns the windows off. SSH, CI and Linux without a display use the fallback by themselves.
 - Not verified yet: that OpenCode sends the text of `--prompt` without a key press.
 
+**Default and models (decided 2026-12-31).** `session` is the default mode for OpenCode and Claude Code. The model that is selected in a chat does the work of that role. The models in the config count only for `mode: cli`, so chat mode does not ask for them, does not check them and accepts a config without them. `run` prints which model each role uses. The step and token limits of Part 7 do not work in chat mode, because ds-factory cannot count or stop a chat.
+
 ## Part 5: token use
 
 Added on 2026-12-31 at the user's request, who chose the savings that keep every check. About 70% of all prompt text was skill text.
@@ -229,6 +229,33 @@ Added on 2026-12-31. The user chose the look from drawings.
 - Feedback is offered only when a design, or the plan of a `develop` job, is approved, because there is nothing to build before that.
 - Not included: creating jobs, answering questions and notifications.
 
+## Part 7: tokens of the designer
+
+Added on 2026-12-31, after a study of one real run that used 7.27 million tokens in 79 steps and delivered nothing. The user approved all six parts.
+
+- **Pictures:** Penpot's `export_shape` only shows the picture to the agent, which cannot save it. The picture is in the events of OpenCode, so ds-factory saves the last one of each board, and copies those that `notes.md` names (`- 01-desktop.png = <board id>`) into `previews/`. A picture that cannot be matched to one board is left out. In chat mode ds-factory reads the exported chat instead.
+- **Penpot guide:** 3,500 characters from Penpot's manual and from the errors of the real run. It replaces the manual, which is about 11,000 tokens.
+- **Short conversations:** OpenCode has a `steps` option for an agent. At 20 steps it blocks all tools and asks for a summary, which becomes the progress note. Reaching the limit is not a failed attempt. Only changed notes count as finished, because a revision starts with the old ones.
+- **Illustrations** are not drawn from shapes. The planner names a file or a placeholder, and the designer puts a named rectangle there.
+- **Plan:** the designer gets the shared sections and its own task. Other tasks are one line each.
+- **Limit:** `design.max_tokens`, 3 million by default, checked between conversations so that no work is cut off. Then the person decides. Correcting a file is allowed above the limit.
+- **After a stop** the progress is kept. The log is written while the agent works, so it is there even when ds-factory itself was stopped. A usage limit of the provider stops the job at once instead of using up the second attempt.
+- **Expected:** 1.2 to 1.9 million tokens for the same task, calculated from that one run. The step limit and the saving were not tried in a real run yet.
+- **Not included:** Claude Code. Its output has no pictures and no steps, and its own step limit ends without a summary.
+
+## Part 8: design quality
+
+Added on 2026-12-31. The first real designs looked generated. The run showed why: the figure was drawn from shapes, the first idea was the only one, nobody criticized it before the person, and two of six references were opened. The user approved all four parts.
+
+- **Pictures:** the plan has an optional list `artwork` with name, content, size and a prompt for an image generator. A file in `artwork/` of the job wins over a reference file. The person adds pictures, or the designer generates the missing ones in its first run. Generated pictures are approved together with the direction or the design. A redesign keeps them.
+- **Into Penpot:** the plugin runs in a browser and reads only text. ds-factory therefore serves the pictures as base64 on 127.0.0.1 with a random address, only during the run. This was tried in Penpot by hand: 300 KB took about 4 seconds, and a call that waits for a large picture times out, so the prompt starts the upload and checks later.
+- **Directions:** only for `design_kind` new or redesign, before T1. New stage `direction-review`. The directions are not a design task and are not part of the approval hashes. The picked one is in `job.json` and in the prompts of designer and critic.
+- **Critic:** a run of the role `reviewer-design` without code rules. It writes `design/<task>/critique-<n>.md`. At most two corrections, which count toward the token limit of the task. A critic that fails never holds up a finished design. The last corrections are not checked again, and the person is told so.
+- **References:** `## References` in `plan.md` needs a line for each picture (above 12 pictures: only the section). ds-factory checks that the picture is named, not that the note is good.
+- **Icons:** `icons` in the plan names one set, or "project". Without it, the set of the project counts, else Lucide. Penpot cannot reach the icon service, so ds-factory loads the SVG files and serves them like the pictures. Tried in Penpot by hand: it ignores the size in an SVG and keeps the line weight in `resize`, so the helper sets both.
+- **Effect:** `effect` in the plan is one object or null. The design shows a still version. The builder gets fixed rules for motion settings, missing WebGL, speed and readable text, and the code review checks them. ds-factory does not measure the speed itself.
+- **Not tried yet:** a real run with a model. The gain in quality is expected and not measured.
+
 ## Structure
 
 | Unit | Change |
@@ -241,6 +268,8 @@ Added on 2026-12-31. The user chose the look from drawings.
 | `src/core/contracts.ts`, `src/core/approvals.ts`, `src/core/types.ts` | `type` in intake and job, code check for plans, approval check by type |
 | `src/prompts.ts`, `src/core/skills.ts` | Prompts and skills by type, reason of a refused attempt |
 | `src/cli.ts`, `src/commands/brief.ts`, `src/commands/actions.ts`, `src/dashboard/*` | `--type`, type in status, cards and actions |
+| `src/adapters/runReport.ts`, `src/core/progress.ts`, `src/core/penpotGuide.ts` (new) | Steps, tokens and pictures of a run; progress between conversations; the Penpot guide |
+| `src/core/artwork.ts`, `src/core/pictureServer.ts`, `src/core/directions.ts` (new) | Pictures of a job, how Penpot gets them, the three directions and the words about the critic |
 | `README.md` | Job types, `--yes` for CI, no edits in the main folder during a run |
 
 ## Tests

@@ -24,6 +24,8 @@ interface RoleLockInput {
   extraArgs: string[];
   /** Design tool from the config: a product name or the name of an MCP server. */
   designTool: string;
+  /** Steps in one conversation. At the limit OpenCode blocks all tools and asks the agent for a summary. */
+  maxSteps?: number;
 }
 
 const AGENTS_REL = path.join('.opencode', 'agents');
@@ -59,7 +61,7 @@ function lockOpencode(p: RoleLockInput): RoleLock | undefined {
   // An MCP tool is an action of its own, named <server>_<tool>.
   const noDesign = p.role === 'designer' ? [] : designServers(p.designTool).map((name) => `  - { action: ${JSON.stringify(`${name}_*`)}, resource: "*", effect: deny }`);
   ensureDir(path.dirname(file));
-  fs.writeFileSync(file, ['---', MARKER, 'mode: primary', 'permissions:', rule('*', 'deny'), ...allowed, ...noDesign, '---', ''].join('\n'), 'utf8');
+  fs.writeFileSync(file, ['---', MARKER, 'mode: primary', ...(p.maxSteps ? [`steps: ${p.maxSteps}`] : []), 'permissions:', rule('*', 'deny'), ...allowed, ...noDesign, '---', ''].join('\n'), 'utf8');
   return { args: ['--agent', name], release: () => removeLock(p.worktree, file) };
 }
 

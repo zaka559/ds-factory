@@ -2,7 +2,7 @@
 
 Small local runtime for UI/UX design + front-end delivery. Agents do the work; the runtime enforces state, approvals, hashes, gate, and delivery.
 
-- Human checkpoints are mandatory: approve the plan, then approve each design task (last approval = design sign-off). Jobs without design work have only the plan approval.
+- Human checkpoints are mandatory: approve the plan, pick one of three directions when the look is new, then approve each design task (last approval = design sign-off). Jobs without design work have only the plan approval.
 - Design stays in your MCP design tool; ds-factory stores previews, notes, and source link/path.
 - Per-project install (no global link). File-based state, git worktrees, one active run.
 - Clean project layout: `docs/` for human inputs, `.ds-factory/` for runtime state.
@@ -42,15 +42,15 @@ npx ds-factory init --new    # new project (Vite + React + TypeScript preset)
 Init looks at your computer and your project first, then asks six questions. Each one has a recommended answer:
 
 1. **Harness**: OpenCode or Claude Code, whichever is installed.
-2. **Who runs the agents**: ds-factory (default) or you, in your own chat.
-3. **Models**: Free, Low cost, Premium, or pick each one. Prices and image support come from the model catalogue ([models.dev](https://models.dev)).
+2. **Who runs the agents**: you, in your own chat (default), or ds-factory.
+3. **Models**: only asked when ds-factory runs the agents. Free, Low cost, Premium, or pick each one. Prices and image support come from the model catalogue ([models.dev](https://models.dev)).
 4. **Design tool**: Penpot (default), Pencil, Figma or another MCP design tool. Init shows which ones are connected. If Penpot is not connected and another one is, that one is recommended.
 5. **Project**: setup, check and dev commands, and a few facts for `docs/rules.md`.
 6. **Delivery**: local or GitHub, and the base branch.
 
 Nothing is written until you choose "Write files". Init then runs `doctor` and lists what is left to fix. It never overwrites existing files.
 
-**Agents run unattended by default.** They work without asking for each permission, act as your user account, and may use paid models. Choose "You run them in your chat" (`--mode session`) to see every step. In that mode the model selected in your chat does the work, and the model ids in the config are not used.
+**Each role works in a chat window by default** (`--mode session`). You see every step, and the model selected in that chat does the work. The model ids in the config are not used. With "ds-factory runs them" (`--mode cli`), agents run unattended: they work without asking for each permission, act as your user account, and may use paid models.
 
 ### New project with base branch `dev`
 
@@ -73,8 +73,8 @@ Delivery is `local` by default: finished work is merged into your base branch on
 | Flag | Values |
 |---|---|
 | `--harness` | `opencode`, `claude-code` |
-| `--mode` | `cli` (ds-factory runs the agents), `session` (your chat) |
-| `--model-fast`, `--model-smart`, `--model-vision` | model ids |
+| `--mode` | `session` (default: your chat), `cli` (ds-factory runs the agents) |
+| `--model-fast`, `--model-smart`, `--model-vision` | model ids, used only with `--mode cli` |
 | `--design-tool` | for example `penpot`, `pencil`, `figma` |
 | `--delivery` | `local`, `github`, `auto` |
 | `--base` | branch name or `auto` |
@@ -83,7 +83,7 @@ Delivery is `local` by default: finished work is merged into your base branch on
 
 ```sh
 npx ds-factory init --reconfigure
-npx ds-factory init --reconfigure --yes --model-smart opencode/some-model
+npx ds-factory init --reconfigure --yes --mode cli --model-smart opencode/some-model
 ```
 
 You see the changed lines before they are written (with `--yes`, they are printed after). Comments and your own keys are kept. Only comments inside a list that you change are lost. Existing jobs keep the config they were created with.
@@ -96,8 +96,8 @@ default_harness: opencode
 harnesses:
   opencode:
     command: opencode
-    mode: cli # cli | session; configs without this line use session
-    models:
+    mode: session # session | cli; configs without this line use session
+    models: # only used with mode: cli
       fast: "opencode/deepseek-v4.1-flash-free"
       smart: "opencode/deepseek-v4.1-flash-free"
       vision: "opencode/nemotron-3.5-super-vl-free" # must accept images
@@ -113,23 +113,33 @@ roles:
 delivery: local # local | github | auto (github when it is ready, else local)
 ```
 
-For Claude Code, init also writes `extra_args: [ "--permission-mode", "auto" ]`. Without a permission mode, `claude -p` cannot edit files.
+For Claude Code with `mode: cli`, init also writes `extra_args: [ "--permission-mode", "auto" ]`. Without a permission mode, `claude -p` cannot edit files.
 
 Add mood-board files to `docs/references/` (user-managed, read-only for agents), then check the setup at any time with `npx ds-factory doctor`.
 
 ## Chat mode
 
-With `mode: session`, each role works in a chat that you can watch. Run `npx ds-factory run` in a terminal and leave it open:
+With `mode: session` (the default), each role works in a chat that you can watch. Run `npx ds-factory run` in a terminal and leave it open:
 
 1. ds-factory writes `docs/handoff-current.md` and opens a new chat window that starts with the instructions of the role.
 2. You answer the permission questions of that chat. When its file is saved, ds-factory continues and opens the next chat. You can close the old window.
 3. When your approval is needed, `run` ends. Approve, then run it again.
+
+**The model selected in a chat does the work of that role.** The models in the config count only for `mode: cli`, and in chat mode you can leave them out. This is the same for OpenCode and Claude Code. To give a role another model, change it in the window of that role. To have it right from the first step, pick it before you call `run`:
+
+- **OpenCode**: a new chat starts with the model that you picked last, unless your OpenCode config sets `model`.
+- **Claude Code**: a new chat starts with the model that you saved with `/model` (Enter in the list saves it, `s` is for that chat only). `ANTHROPIC_MODEL` and project settings come before it.
+
+The designer and the design reviewer need a model that can see images.
+
+The mode decides this, not where you type the command. With `mode: cli`, a run that you start from inside a chat still uses the models of the config. `run` prints the model of each role. To switch, use `npx ds-factory init --reconfigure --yes --mode session`. Existing jobs keep the mode they were created with.
 
 A new chat for each role keeps every chat small, and no chat reviews its own work. The two reviews of a design job open at the same time.
 
 - A role has 30 minutes. After that the job stops, and `retry` opens a new chat. If you closed a window too early, stop `run` with Ctrl+C and start it again.
 - Where no window can be opened (SSH, CI), ds-factory prints the line to paste into a new chat. To always get that, set `session: { open: false }` under the harness in the config.
 - `session: { command: "..." }` replaces the command in the new window. Placeholders: `{prompt}` `{output}` `{role}` `{model}` `{cwd}`.
+- ds-factory cannot count the tokens of your chat or stop it. The step and token limits for design tasks work only with OpenCode in `cli` mode.
 - OpenCode chats get no edit rules, because they have no option for them. The checks after each run still apply.
 
 ## Dashboard
@@ -143,6 +153,27 @@ A new chat for each role keeps every chat small, and no chat reviews its own wor
 - Actions need the private link that the command prints.
 - The cost is what the harness reported and can be lower than your bill.
 
+## Design quality
+
+These things keep a design from looking generated:
+
+- **Real pictures.** The plan lists the illustrations and photos that the design needs. Add yours in the dashboard or with `npx ds-factory artwork <job> <name> <file>` (PNG, JPG or WebP, best under 2 MB). **Copy prompt** gives you a description for an image generator. When a picture is missing, the designer generates it if its model has a working image tool. Otherwise it leaves a marked placeholder. For Penpot, ds-factory serves the pictures on this computer while the designer works, so they cost almost no tokens.
+- **Real icons.** All icons come from one free set, and no agent draws them. ds-factory finds the set that your project uses. Without one, the plan picks Lucide, Phosphor, Tabler, Heroicons or Material Symbols. The designer places them as editable shapes, and the builder uses the same ones. ds-factory loads them from `api.iconify.design` and sends only the names of the icons.
+- **At most one moving effect**, such as a slow light behind the headline. The plan describes it only when the request asks for it or the idea needs it. A design tool cannot show it, so the design has a still version and the builder makes the effect in code. People who turned motion off, and slow devices, see the still version.
+- **Three directions.** For a new look or a redesign, the designer first makes three rough versions of the first screen. You pick one, and only that one is finished: `npx ds-factory approve <job> --pick A`, or ask for others with `request-changes`.
+- **A critic.** Before you see a design, the model of `reviewer-design` compares it with the plan, the direction and your references. It can send the design back twice. The dashboard says what it found. It needs a model that can see pictures.
+- **Notes about your references.** For each picture in `docs/references/` the plan says what to take from it. Correct these notes at plan-review if you meant something else.
+
+Directions and critic use extra tokens. To change them for new jobs, set this in `.ds-factory/config.yaml`:
+
+```yaml
+design:
+  directions: false   # design at once
+  critic_rounds: 0    # 0 = no critic, default 2
+```
+
+The corrections count toward the token limit of the design task. The critic itself does not.
+
 ## Token use
 
 ds-factory sends each role what it needs, and nothing twice:
@@ -152,7 +183,20 @@ ds-factory sends each role what it needs, and nothing twice:
 - **A file in the wrong format** is corrected in the same session with a short prompt (`cli` mode).
 - **From round 2 on**, the builder gets only the findings, and each reviewer checks its earlier findings and the changes since its last review. After `feedback` or `redesign`, everything is reviewed again.
 
+- **The designer** gets only its own task from the plan, a short Penpot guide instead of Penpot's long manual, and never draws illustrations or photos from shapes, which used a third of the tokens in one real run.
+
 No check is skipped to save tokens.
+
+### Design tasks
+
+Every step of an agent sends the whole conversation again, so one long design conversation is by far the most expensive part of a job. With OpenCode in `cli` mode:
+
+- **After 20 steps** the designer writes a summary, and a new conversation goes on from it. The design itself stays in the design tool.
+- **Exported Penpot pictures** are saved by ds-factory. The designer only names them in `notes.md`. This also works in `session` mode with OpenCode, but not with Claude Code.
+- **A limit for each design task**, 3 million tokens by default. It is checked after every conversation, so a task can go a little over it. Then the job stops, and `retry` goes on with the same limit again. Change it with `max_tokens` under `design:` in `.ds-factory/config.yaml`. A job keeps the value it started with.
+- **After a stop** (time, usage limit of your provider, or a closed terminal) `retry` or `run` goes on from the saved progress in `.ds-factory/jobs/<job>/logs/progress-<task>.md`.
+
+Tokens are counted with the part that the provider reads from its cache, which most providers charge at a lower price.
 
 ## Job types
 
@@ -181,7 +225,12 @@ flowchart TD
   I -->|ACCEPT| P[plan] --> PR[plan-review]
   PR -->|request changes| P
   PR -->|approve plan, develop job| S
-  PR -->|approve plan, design job| D[design T1..Tn] --> DR[design-review]
+  PR -->|approve plan, new look| W[three directions] --> WR[direction-review]
+  WR -->|request changes| W
+  WR -->|pick one| D
+  PR -->|approve plan, same style| D[design T1..Tn] --> C[critic]
+  C -->|CHANGES, at most twice| D
+  C --> DR[design-review]
   DR -->|request changes| D
   DR -->|approve task / last=sign-off| S[spec] --> B[build] --> G[gate]
   G -->|fail| B
@@ -198,6 +247,8 @@ Typical run:
 npx ds-factory brief ./brief.md
 npx ds-factory run                  # -> plan-review
 npx ds-factory approve <job>        # approve plan
+npx ds-factory run                  # new look: -> direction-review
+npx ds-factory approve <job> --pick B
 npx ds-factory run                  # -> design-review (T1)
 npx ds-factory approve <job>        # approve each task; last = sign-off
 npx ds-factory run                  # spec/build/gate/review/deliver
@@ -214,7 +265,8 @@ npx ds-factory status <job>
 | `npx ds-factory brief <file> [--title "..."] [--type design\|develop]` | Create local job |
 | `npx ds-factory run [job]` | Advance runnable jobs |
 | `npx ds-factory status [job] [--json]` | Show status |
-| `npx ds-factory approve <job> [--note "..."]` | Approve plan/design task |
+| `npx ds-factory approve <job> [--pick A\|B\|C] [--note "..."]` | Approve plan/design task, or pick a direction |
+| `npx ds-factory artwork <job> [<name> <file>]` | List the pictures that the plan needs, or add one |
 | `npx ds-factory request-changes <job> -m "..." [--type design\|develop]` | Send plan/design back, or change the job type |
 | `npx ds-factory feedback <job> -m "..."` | needs-human -> rebuild (fresh round) |
 | `npx ds-factory retry <job>` | Resume saved needs-human stage |
@@ -232,11 +284,11 @@ npx ds-factory status <job>
   - Code in the job worktree is saved as `.ds-factory/jobs/<job>/logs/stray-*.patch` and taken back. The role gets one more attempt, then the job stops.
   - A plan with more than 15 lines of code is refused.
   - A change in your main project folder stops the job. ds-factory cannot tell your edits from those of an agent, so do not save files there while a run is active. It never changes or deletes them. If they are yours, run `retry`. Commits are fine.
-- To use your own agent or settings for all roles, put `--agent` (OpenCode) or `--settings` (Claude Code) in `extra_args`. ds-factory then leaves out its edit rules, but still checks.
+- To use your own agent or settings for all roles, put `--agent` (OpenCode) or `--settings` (Claude Code) in `extra_args`. ds-factory then leaves out its edit rules and the step limit of the designer, but still checks.
 - Setup, checks and the dev server run inside `project.root`. The gate fails if a check rewrites tracked files (for example `lint --fix`): commit the result instead.
 - Only the commit that passed gate and review is delivered. If the job branch moves later it is gated and reviewed again; if the base branch moved, it is merged into the job branch and re-gated first.
 - Agents and project commands run with `DS_FACTORY_AGENT=1`; the CLI refuses human decisions there. This is a guard rail, not a sandbox: agents run as your user.
-- `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign` (`feedback` needs a signed-off design, or an approved plan in a `develop` job). Delivery/resume issue => fix cause, then `retry`.
+- `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign` (`feedback` needs a signed-off design, or an approved plan in a `develop` job). Delivery/resume issue => fix cause, then `retry`. `token-limit` => `retry` to go on. `usage-limit` => wait or change your plan, then `retry`.
 - Local delivery needs a clean checkout on `base_branch`. GitHub delivery needs your own git author, `origin` and `gh auth login`; jobs are refused until all three are ready.
 
 ## Dev

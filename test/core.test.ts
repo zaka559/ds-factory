@@ -98,7 +98,7 @@ test('config: rejects bad schema pieces', () => {
     project: { root: '.', setup: [], checks: [] },
     design: { tool: 'pen.dev', notes: 'x' },
     default_harness: 'opencode',
-    harnesses: { opencode: { command: 'opencode', models: { fast: 'f', smart: 's' } } },
+    harnesses: { opencode: { command: 'opencode', mode: 'cli', models: { fast: 'f', smart: 's' } } },
   });
   assert.throws(() => validateConfig({ ...base(), default_harness: 'missing' }), /default_harness/);
   assert.throws(
@@ -125,7 +125,7 @@ test('config: rejects bad schema pieces', () => {
   assert.throws(() => validateConfig({ ...base(), delivery: 'ftp' }), /delivery/);
   assert.throws(() => validateConfig({ ...base(), merge_method: 'octopus' }), /merge_method/);
   assert.throws(() => validateConfig({ ...base(), max_rounds: 0 }), /max_rounds/);
-  assert.throws(() => validateConfig({ ...base(), harnesses: { opencode: { command: 'x', models: {} } } }), /at least one model/);
+  assert.throws(() => validateConfig({ ...base(), harnesses: { opencode: { command: 'x', mode: 'cli', models: {} } } }), /at least one model/);
   // Valid dev block accepted.
   const ok = validateConfig({
     ...base(),

@@ -16,7 +16,7 @@ import { runDoctor } from './doctor.js';
 import { baseProblem, checkGithubAuthor, checkInitOptions, initProject, newProjectPreset, type InitOptions } from './init.js';
 
 export const INIT_USAGE = `Usage: ds-factory init [--new | --reconfigure] [--yes] [--stack vite-react-ts] [--delivery local|github|auto] [--base <branch>]
-       [--harness opencode|claude-code] [--mode cli|session] [--design-tool <name>]
+       [--harness opencode|claude-code] [--mode session|cli] [--design-tool <name>]
        [--model-fast <id>] [--model-smart <id>] [--model-vision <id>]`;
 
 export const INIT_VALUE_FLAGS = new Set([
@@ -87,7 +87,11 @@ function sayFound(lines: string[], out: Out): void {
 }
 
 function sayWhoRuns(answers: SetupAnswers, out: Out): void {
-  if (answers.mode !== 'cli') return;
+  if (answers.mode !== 'cli') {
+    out('Each role gets its own chat window. The model that you select in that chat does the work, not the models in the config.');
+    out('To let ds-factory run the agents unattended with the models in the config, use --mode cli.');
+    return;
+  }
   const models = [...new Set(answers.harnesses.flatMap((h) => Object.values(h.models)))];
   out(`Agents will run unattended, as your user account, with: ${models.join(', ')}`);
   out('To run them in your own chat instead, use --mode session.');
@@ -202,6 +206,9 @@ async function reconfigure(root: string, flags: Flags, setupFlags: SetupFlags, o
     answers = chosen;
   }
 
+  if (answers.mode === 'session' && (setupFlags.modelFast ?? setupFlags.modelSmart ?? setupFlags.modelVision)) {
+    out('  ! Model ids count only with --mode cli. In chat mode, the model that you select in each chat does the work.');
+  }
   const after = updateConfigText(before, answers);
   if (after === before) {
     out('Nothing to change.');

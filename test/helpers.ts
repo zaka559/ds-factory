@@ -163,6 +163,8 @@ export function createTestEnv(prefix = 'ds-factory-test-'): TestEnv {
 }
 
 interface FixtureRepoOptions {
+  /** Keep the default number of critic rounds. */
+  critic?: boolean;
   delivery?: 'auto' | 'github' | 'local';
   maxRounds?: number;
   checks?: string[];
@@ -218,6 +220,7 @@ function fixtureConfig(opts: FixtureRepoOptions = {}): string {
   lines.push('design:');
   lines.push('  tool: "pen.dev"');
   lines.push('  notes: "Fake design tool for tests"');
+  if (!opts.critic) lines.push('  critic_rounds: 0'); // most tests count the agent runs; quality.test.ts covers the critic
   if (opts.baseBranch) lines.push(`base_branch: ${JSON.stringify(opts.baseBranch)}`);
   lines.push(`default_harness: ${opts.harness ?? 'opencode'}`);
   lines.push('harnesses:');

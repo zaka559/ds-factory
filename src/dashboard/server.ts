@@ -10,8 +10,11 @@ import { ensureDir } from '../core/fs.js';
 import { jobDir, listJobs, loadJob, safeJoin } from '../core/jobs.js';
 import { isGitRepo, repoRootOf } from '../core/git.js';
 import { isJobLocked, isRunActive } from '../core/lock.js';
-import { parseJobType, parsePlan } from '../core/contracts.js';
-import { approveJob, feedbackJob, requestChanges, retryJob } from '../commands/actions.js';
+import { imageExt, parseDirections, parseJobType, parsePlan } from '../core/contracts.js';
+import { artworkOf, lookOf } from '../core/artwork.js';
+import { iconTitle } from '../core/icons.js';
+import { criticText, DIRECTIONS } from '../core/directions.js';
+import { addArtwork, approveJob, feedbackJob, requestChanges, retryJob } from '../commands/actions.js';
 import { PAGE } from './page.js';
 
 /** Starts "ds-factory run <job>" and calls `done` when it ends, with what went wrong if it failed. */
@@ -58,8 +61,8 @@ function messagesOf(dir: string): Message[] {
     else if (/^redesign-\d+\.md$/.test(name)) read(dir, name, () => 'asked to start again');
   }
   const design = path.join(dir, 'design');
-  for (const task of fs.existsSync(design) ? fs.readdirSync(design).filter((n) => /^T\d+$/.test(n)) : []) {
-    for (const name of fs.readdirSync(path.join(design, task)).filter((n) => /^feedback-\d+\.md$/.test(n))) read(path.join(design, task), name, () => `about design ${task.slice(1)}`);
+  for (const task of fs.existsSync(design) ? fs.readdirSync(design).filter((n) => n === DIRECTIONS || /^T\d+$/.test(n)) : []) {
+    for (const name of fs.readdirSync(path.join(design, task)).filter((n) => /^feedback-\d+\.md$/.test(n))) read(path.join(design, task), name, () => (task === DIRECTIONS ? 'about the directions' : `about design ${task.slice(1)}`));
   }
   return found.sort((a, b) => b.at.localeCompare(a.at));
 }
@@ -149,6 +152,7 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
     surfaces: job.surfaces,
     designKind: job.designKind,
     lastRole: job.metrics.at(-1)?.role,
+    checking: job.stage === 'design' && job.critic?.next === 'critic',
     maxRounds: job.config.max_rounds,
     seconds: Math.round(job.metrics.reduce((sum, m) => sum + m.seconds, 0)),
     costUsd: job.metrics.reduce((sum, m) => sum + (m.costUsd ?? 0), 0),
@@ -184,6 +188,21 @@ function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
     }
   }
   const candidates = ['intake.md', 'plan.md', 'spec.md', 'build.md', 'decision.md'];
+  for (let i = 1; i <= tasks.length; i++) for (let n = 1; n <= 5; n++) candidates.push(`design/T${i}/critique-${n}.md`);
+  let directions: unknown[] = [];
+  const directionNotes = path.join(dir, 'design', DIRECTIONS, 'notes.md');
+  if (job.stage === 'direction-review' && fs.existsSync(directionNotes)) {
+    try {
+      directions = parseDirections(fs.readFileSync(directionNotes, 'utf8'));
+    } catch {
+      /* the pictures are still shown */
+    }
+  }
+  const look = lookOf(dir);
+  const artwork = artworkOf(repoRoot, dir).map(({ path: file, ...item }) => ({
+    ...item,
+    ...(file ? { url: `/api/jobs/${encodeURIComponent(job.id)}/artwork/${item.name}?v=${Math.round(fs.statSync(file).mtimeMs)}`, by: job.ownArtwork?.includes(item.name) ? 'you' : file.startsWith(dir) ? 'agent' : 'reference' } : {}),
+  }));
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory() || !/^round-\d+$/.test(entry.name)) continue;
     for (const f of ['gate.md', 'review-code.md', 'review-design.md']) {
@@ -198,19 +217,30 @@ function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
     messages: messagesOf(dir),
     previews,
     files,
+    directions,
+    artwork,
+    look: { ...look, ...(look.icons ? { icons: iconTitle(look.icons) } : {}) },
+    critic: job.stage === 'design-review' && job.critic ? criticText(job.critic) : undefined,
   };
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+/** A little more than the largest picture, so that the message about the size comes from there. */
+const MAX_PICTURE_BODY = 20_000_000;
+
+async function readBody(req: http.IncomingMessage, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buf.length;
-    if (size > 1_000_000) throw new Error('Request body too large');
+    if (size > max) throw new Error('Request body too large');
     chunks.push(buf);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = (await readBody(req, 1_000_000)).toString('utf8').trim();
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
@@ -309,6 +339,30 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
           return;
         }
 
+        const artworkMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/artwork\/([a-z0-9-]+)$/);
+        if (artworkMatch && (method === 'GET' || method === 'POST')) {
+          const id = decodeURIComponent(artworkMatch[1]);
+          if (method === 'POST') {
+            if (!checkSameOrigin(req) || !checkToken(req)) return sendJson(res, 403, { error: 'Missing or invalid session token' });
+            try {
+              const result = await addArtwork(repoRoot, id, artworkMatch[2], await readBody(req, MAX_PICTURE_BODY));
+              return sendJson(res, 200, { ok: true, message: result.message });
+            } catch (err) {
+              return sendJson(res, 400, { error: (err as Error).message });
+            }
+          }
+          let file: string | undefined;
+          try {
+            file = artworkOf(repoRoot, jobDir(repoRoot, loadJob(repoRoot, id).id)).find((a) => a.name === artworkMatch[2])?.path;
+          } catch {
+            /* unknown job: the same answer as a missing picture */
+          }
+          const ext = file && imageExt(file);
+          if (!file || !ext) return sendJson(res, 404, { error: 'No such picture' });
+          res.writeHead(200, { 'content-type': CONTENT_TYPES[ext], 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+          return void fs.createReadStream(file).pipe(res);
+        }
+
         const actionMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(approve|request-changes|feedback|run|retry)$/);
         if (method === 'POST' && actionMatch) {
           if (!checkSameOrigin(req)) {
@@ -335,7 +389,8 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
             if (run) refuseSecondRun();
             if (action === 'approve') {
               const note = typeof body.note === 'string' ? body.note : undefined;
-              result = await approveJob(repoRoot, id, { ...(note ? { note } : {}), approver: 'dashboard' });
+              const pick = typeof body.pick === 'string' ? body.pick : undefined;
+              result = await approveJob(repoRoot, id, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), approver: 'dashboard' });
             } else if (action === 'request-changes') {
               const type = body.type === undefined ? undefined : parseJobType(body.type);
               result = await requestChanges(repoRoot, id, typeof body.message === 'string' ? body.message : '', type);

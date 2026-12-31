@@ -62,8 +62,8 @@ export function openQuestions(detection: Detection, flags: SetupFlags, answers: 
   if (!flags.harness && detection.harnesses.filter((h) => h.installed).length !== 1) {
     open.push(['--harness', detection.harnesses.map((h) => `${h.name} (${h.installed ? 'installed' : 'not installed'})`).join(', ')]);
   }
-  if (!flags.mode) open.push(['--mode', 'cli (ds-factory runs the agents unattended), session (you run them in your chat)']);
-  for (const [alias, given] of [['fast', flags.modelFast], ['smart', flags.modelSmart], ['vision', flags.modelVision]] as const) {
+  if (!flags.mode) open.push(['--mode', 'session (recommended: you watch each role in a chat, and its model does the work), cli (ds-factory runs the agents unattended, with the --model-... flags)']);
+  if (answers.mode === 'cli') for (const [alias, given] of [['fast', flags.modelFast], ['smart', flags.modelSmart], ['vision', flags.modelVision]] as const) {
     if (!given) open.push([`--model-${alias}`, isPlaceholder(models[alias]) ? 'no suitable model was found, so pass an id' : `recommended: ${models[alias]}`]);
   }
   if (!flags.designTool) {
@@ -87,7 +87,7 @@ export function recommendedAnswers(detection: Detection, flags: SetupFlags): { a
     vision: flags.modelVision ?? suggested.vision,
   };
   const missing = (['fast', 'smart', 'vision'] as const).filter((alias) => isPlaceholder(models[alias]));
-  if (missing.length > 0) warnings.push(`No suitable model was found. Pass ${missing.map((alias) => `--model-${alias} <id>`).join(' ')}.`);
+  if (missing.length > 0 && flags.mode === 'cli') warnings.push(`No suitable model was found. Pass ${missing.map((alias) => `--model-${alias} <id>`).join(' ')}.`);
 
   const design = designFor(flags.designTool ?? recommendedDesignTool(harness.mcp));
   if (!designConnected(design.tool, harness.mcp)) {
@@ -103,7 +103,7 @@ export function recommendedAnswers(detection: Detection, flags: SetupFlags): { a
       ...defaultAnswers(detection.project),
       harnesses: [{ name, models }],
       defaultHarness: name,
-      mode: flags.mode ?? 'cli',
+      mode: flags.mode ?? 'session',
       design,
       rules: detection.rules,
       delivery: flags.delivery ?? 'local',
@@ -131,9 +131,7 @@ export function summarizeAnswers(answers: SetupAnswers): string {
   return [
     ...answers.harnesses.flatMap((h) => [
       `Harness:   ${HARNESS_LABELS[h.name]}${answers.harnesses.length > 1 && h.name === answers.defaultHarness ? ' (default)' : ''}`,
-      `  fast:    ${h.models.fast}`,
-      `  smart:   ${h.models.smart}`,
-      `  vision:  ${h.models.vision}`,
+      ...(answers.mode === 'cli' ? [`  fast:    ${h.models.fast}`, `  smart:   ${h.models.smart}`, `  vision:  ${h.models.vision}`] : []),
       ...(h.name === 'claude-code' && answers.mode === 'cli' ? [`  runs with ${CLAUDE_UNATTENDED_ARGS.join(' ')}`] : []),
     ]),
     `Agents:    ${answers.mode === 'cli' ? 'ds-factory runs them unattended' : 'you run them in your chat (its model does the work)'}`,

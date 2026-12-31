@@ -3,8 +3,12 @@ import path from 'node:path';
 import { RULES_REL } from './core/config.js';
 import { jobType } from './core/jobs.js';
 import type { Job, PlanTask, Role } from './core/types.js';
+import { ARTWORK_DIR, type ArtworkState } from './core/artwork.js';
+import { DIRECTIONS } from './core/directions.js';
 import type { PreparedSkill } from './core/skills.js';
-import { MAX_PLAN_CODE_LINES, fenceUntrusted } from './core/contracts.js';
+import { MAX_PLAN_CODE_LINES, fenceUntrusted, isPicture, type Effect } from './core/contracts.js';
+import { ICON_SETS, iconTitle, isKnownSet, type IconSet } from './core/icons.js';
+import { PENPOT_GUIDE, penpotIcons, penpotPicture } from './core/penpotGuide.js';
 
 interface PromptParams {
   role: Role;
@@ -28,9 +32,25 @@ interface PromptParams {
   fix?: boolean;
   /** Where things are in the project, see projectNotes(). */
   notes?: string;
+  /** Where the design task stands, when an earlier conversation worked on it. */
+  progress?: string;
+  /** Pictures that the plan asks for, and where they are. */
+  artwork?: ArtworkState[];
+  /** Where Penpot can load them from while the designer works. */
+  pictureUrl?: string;
+  /** The icon set of this design. */
+  icons?: IconSet;
+  /** The set that the project already uses. */
+  projectIcons?: IconSet;
+  /** The moving effect that the plan asks for. */
+  effect?: Effect;
+  /** What the critic found in this design. */
+  critique?: string;
   /** The last review of the same kind in this job. */
   previousReview?: { head: string; file: string };
 }
+
+export const usesPenpot = (job: Job, task: PlanTask): boolean => /penpot/i.test(`${task.tool} ${job.config.design.tool}`);
 
 /** The line in spec.md that ties it to what the human approved. */
 export function approvedHashLine(job: Job): string {
@@ -271,6 +291,8 @@ function plannerPrompt(p: PromptParams): string {
   const out = path.join(p.jobDir, 'plan.md');
   const refs = listFiles(p.referencesDir);
   const develop = jobType(p.job) === 'develop';
+  const moods = develop ? [] : refs.filter(isPicture);
+  const existing = listFiles(path.join(p.jobDir, ARTWORK_DIR));
   return [
     commonHeader(p, out),
     '',
@@ -295,7 +317,9 @@ function plannerPrompt(p: PromptParams): string {
     '',
     '## Output',
     `Write exactly one file: ${out}`,
-    'Start with `## Summary` (3-5 bullets). Then `## Where things are`: at most 15 lines with the existing files, components, tokens and conventions that this job needs, with paths, so that the next roles do not have to search again. Then human-readable task sections, then exactly one fenced ```json block:',
+    'Start with `## Summary` (3-5 bullets). Then `## Where things are`: at most 15 lines with the existing files, components, tokens and conventions that this job needs, with paths, so that the next roles do not have to search again.' +
+      (moods.length ? ' Then `## References`, see below.' : '') +
+      ' Then human-readable task sections, then exactly one fenced ```json block:',
     '```json',
     '{',
     '  "tasks": [',
@@ -308,14 +332,174 @@ function plannerPrompt(p: PromptParams): string {
     `      "done_when": "checkable completion condition${develop ? '' : ' for the previews'}",`,
     '      "app_routes": ["/"]',
     '    }',
-    '  ]',
+    `  ]${develop ? '' : ','}`,
+    ...(develop
+      ? []
+      : [
+          '  "artwork": [',
+          '    {',
+          '      "name": "hero-figure",',
+          '      "shows": "one short line for the human",',
+          '      "size": "1200x1400",',
+          '      "prompt": "complete description for an image generator",',
+          '      "file": "only when an existing file in the references directory is this picture"',
+          '    }',
+          '  ],',
+          `  "icons": "${p.projectIcons ?? 'lucide'}",`,
+          '  "effect": null',
+        ]),
     '}',
     '```',
     'Task ids are T1, T2, ... in order. app_routes are the app paths the eventual front-end must implement for this task and gate will visit; use [] if none. Keep the list small and practical (3-6 tasks max; 1-2 when the request is small). Do not redesign an existing system unless intake said redesign.',
+    ...(develop
+      ? []
+      : [
+          'Artwork: a design tool cannot draw illustrations, characters, photos or 3D objects, and a key picture decides whether the design looks real. List every one that the screens need under "artwork", the most important first, at most 6, or [] when there is none. The human adds the pictures before the design starts, or an image generator makes them. "prompt" has 60-120 words: subject, pose, material, light, camera angle, crop, background (plain color or transparent), the colors that the request gives, and what must not appear. Take the look from the request and do not invent one. Icons, logos in text and simple decoration are no artwork. Do not make a task out of a picture. A mood-board file is only an example: use it as "file" only when the request says that it belongs to this project.',
+          ...(existing.length ? [`These pictures exist already. Use the same name for each one that is still needed: ${existing.map((f) => path.parse(f).name).join(', ')}`] : []),
+          `Icons: all icons come from one real set, and nobody draws them. ${p.projectIcons ? `This project already uses ${iconTitle(p.projectIcons)}, so "icons" is "${p.projectIcons}".` : `"icons" is one of ${Object.keys(ICON_SETS).join(', ')}: choose the one whose lines fit the type and the feeling of the request. If the project has icons of its own, write "project".`} With "project", say in "Where things are" where they are.`,
+          EFFECT_PLAN,
+        ]),
+    ...(moods.length
+      ? [
+          `References: open each of these pictures once and write one line about it in \`## References\`: ${moods.join(', ')}`,
+          'Form: `- header.jpg (T1): take the figure at two thirds of the height, with cards that overlap it; leave the orange and the numbers`. Say what exactly makes the picture work: where things are and how large, what overlaps, contrast of type sizes, depth, light, empty space. Words like "modern" or "clean" say nothing. What the human wrote about a picture in the request or in a notes file there wins.',
+          'If you cannot see pictures, write `- header.jpg: not seen` and do not guess. The designer will look at it.',
+        ]
+      : []),
     `Plan only. Do not write the solution: no source files, and at most ${MAX_PLAN_CODE_LINES} lines of code in plan.md, or the plan is refused. The builder writes the code after a human approved the plan.`,
     'Breakdown rules: one job = one shippable UI/front-end slice. Tasks must be vertical/user-visible (route/screen/state), ordered by dependency (foundation/shell -> core flow -> secondary screens -> polish). Each task must fit one loop and have a clear done_when. Split any task that touches many unrelated routes or cannot be checked. If the brief is huge (for example "build a SaaS"), plan only the MVP slice and list deferred work under "Out of scope / next jobs" in Summary; do not plan the whole product.',
   ].join('\n');
 }
+
+const EFFECT_PLAN = [
+  'Effect: one moving effect made in code, such as slow light, grain, water or a field of lines behind a headline, can carry a design that has no picture. It is also the most common cliché of generated pages, so null is the normal answer. Plan one only when the request asks for it, or when the main idea is weaker without it, and never more than one. Moving gradient blobs, particles that follow the mouse and stars are no idea.',
+  'Its form: { "where": "the one place, with its route", "looks": "colors, shapes and texture", "moves": "what moves, in which direction, how fast in seconds, how much", "mouse": "what it does with the mouse; leave it out when it does nothing", "still": "the picture when nothing moves, which must be good enough alone" }.',
+].join(' ');
+
+/**
+ * The plan for the designer of one task: what all tasks share, and one line for each other task. The current task is
+ * already in the prompt, and its details are kept because the plan may say more than the task list.
+ */
+export function planForTask(plan: string, taskId: string, tasks: PlanTask[]): string {
+  const out: string[] = [];
+  let skipLevel = 0; // inside the section of another task
+  let fence = '';
+  let dropFence = false;
+  for (const line of plan.split(/\r?\n/)) {
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (mark && (!fence || (mark[1].startsWith(fence) && !mark[2].trim()))) {
+      const opens = !fence;
+      if (opens) dropFence = /^json\b/i.test(mark[2].trim());
+      fence = opens ? mark[1] : '';
+      if (!skipLevel && !dropFence) out.push(line);
+      if (!opens) dropFence = false;
+      continue;
+    }
+    const heading = fence ? undefined : /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      if (skipLevel && level <= skipLevel) skipLevel = 0;
+      const ids: string[] = heading[2].match(/\bT\d+\b/g) ?? [];
+      if (!skipLevel && ids.length > 0 && !ids.includes(taskId)) skipLevel = level;
+    }
+    if (!skipLevel && !dropFence) out.push(line);
+  }
+  const others = tasks.filter((t) => t.id !== taskId).map((t) => `- ${t.id} ${t.title}`);
+  return [out.join('\n').replace(/\n{3,}/g, '\n\n').trim(), ...(others.length ? [`Other tasks, designed separately:\n${others.join('\n')}`] : [])].join('\n\n').trim();
+}
+
+const NO_DRAWING =
+  'Do not draw an illustration, character, photo or 3D object from shapes: it takes many steps and never looks right. Logos in text and simple decoration are yours to draw.';
+const PLACEHOLDER =
+  'put one plain rectangle there with the final size, named "Artwork: <name>", and list it in notes.md under "Artwork:" with one line on what it must show';
+
+/** Which pictures this design needs, which ones are there, and how to get them into the design. */
+function artworkSection(p: PromptParams, penpot: boolean, first: boolean): string[] {
+  const items = p.artwork ?? [];
+  if (items.length === 0) {
+    return ['## Illustrations and photos', `${NO_DRAWING} Where one is needed, ${PLACEHOLDER}.`, ''];
+  }
+  const ready = items.filter((a) => a.path), missing = items.filter((a) => !a.path);
+  const generate = first && !p.progress && missing.length > 0;
+  return [
+    '## Pictures for this design',
+    NO_DRAWING,
+    ...items.map((a) => `- ${a.name} (${a.size}): ${a.shows}. ${a.path ? `Ready: ${a.path}` : 'Missing.'}`),
+    ...(ready.length
+      ? ['Look at a ready picture that belongs to this task once, before you decide the layout: its light, colors and direction decide the composition. Give it real size and connect it with the content (let things overlap it, continue its light or line), instead of leaving it alone in an empty half. Never stretch it.']
+      : []),
+    ...(generate
+      ? [
+          'Missing pictures: when you have a tool that creates images, call it first, once for each missing picture. Save each one exactly under its path, and go on with the rest while the tool works. When it fails, do not try again.',
+          ...missing.map((a) => `- ${path.join(p.jobDir, ARTWORK_DIR, `${a.name}.png`)}: ${a.prompt}`),
+        ]
+      : []),
+    ...(missing.length ? [`For a picture that stays missing, ${PLACEHOLDER}.`] : []),
+    ...(penpot && p.pictureUrl && (ready.length || generate) ? [penpotPicture(p.pictureUrl, (ready[0] ?? missing[0]).name)] : []),
+    ...(!penpot && ready.length ? ['Import the files with the design tool. If it cannot import local files, treat the picture as missing.'] : []),
+    '',
+  ];
+}
+
+/** Where the icons of a design come from. */
+function iconSection(p: PromptParams, penpot: boolean): string[] {
+  const set = p.icons;
+  if (!set) return [];
+  return [
+    '## Icons',
+    `Every icon comes from one set: ${isKnownSet(set) ? iconTitle(set) : 'the icons that the project already has. The plan says where they are'}. Never draw an icon, take none from another set, and use no emoji as an icon. Keep one style (outline or filled), one line weight and at most three sizes. An icon must say something that the words beside it do not: no row of icons only for decoration.`,
+    ...(!isKnownSet(set)
+      ? ['Import their SVG files with the design tool.']
+      : penpot && p.pictureUrl
+        ? [penpotIcons(p.pictureUrl)]
+        : [`Use the library of the design tool when it has this set. Otherwise import the SVG from https://api.iconify.design/${ICON_SETS[set].prefix}/<name>.svg`]),
+    'When an icon cannot be loaded, leave a plain square of its size named "Icon: <name>". List the names of all icons in notes.md under "Icons:", because the builder uses the same ones.',
+    '',
+  ];
+}
+
+const effectText = (e: Effect): string => fenceUntrusted([`Where: ${e.where}`, `Looks: ${e.looks}`, `Moves: ${e.moves}`, `Mouse: ${e.mouse ?? 'nothing'}`, `Still version: ${e.still}`].join('\n'));
+
+/** A design tool shows no motion, so the design has the still version and the notes have the rest. */
+function effectSection(p: PromptParams): string[] {
+  if (!p.effect) return [];
+  return [
+    '## The moving effect',
+    'The builder makes this effect in code. It belongs only to the place named here: when that is not part of this task, leave it out.',
+    effectText(p.effect),
+    'Draw its still version from a few large shapes with gradients, blur and transparency, in one group named "Effect". Do not imitate motion with many small shapes. Words over it must stay readable at the brightest and at the darkest moment. In notes.md, under "Effect:", give the builder the exact colors, where light and dark are, the speed in seconds and how strong it is.',
+    '',
+  ];
+}
+
+/** The direction that the human picked is as binding as the plan. */
+function directionSection(p: PromptParams, critic = false): string[] {
+  const d = p.job.direction;
+  if (!d) return [];
+  const previews = path.join(p.jobDir, 'design', DIRECTIONS, 'previews');
+  const picture = listFiles(previews).find((f) => path.parse(f).name === d.id);
+  return [
+    '## The direction that the human picked',
+    `${d.id}: ${d.name}`,
+    fenceUntrusted([d.idea, ...(d.note ? [`Note from the human: ${d.note}`] : [])].join('\n')),
+    ...(picture ? [`Picture: ${path.join(previews, picture)}. Open it once before you start.`] : []),
+    critic
+      ? 'The design must keep its composition, type and colors. It was only a rough layout, so more detail is right.'
+      : `Keep its composition, type and colors, and turn the rough layout into a finished design. You may continue on a copy of the board "Direction ${d.id}". The other two directions were not chosen: take nothing from them.`,
+    '',
+  ];
+}
+
+const THREE_DIRECTIONS = [
+  '## How to make the three directions',
+  '- All three show the same screen: the first thing people see of this job, in its main size (for a website 1440 x 900). Nothing else: no phone size, no other sections, no states, no tokens.',
+  '- Rough means few details, not a gray sketch. Use the real headline, the main action, the key picture or its placeholder, and the final kind of type and colors, so that the human can judge the look.',
+  '- Before you build, write down one sentence for each idea. If a sentence would also fit another company, find a better idea.',
+  '- They differ in at least two of these: where the key picture is and how the words relate to it; the typeface and the contrast of its sizes; dense or open; how color is used; how the page starts. Three colorings of one layout are one direction.',
+  '- Let each one start from another reference or from another word of the request. One of them may be bolder than what the human expects.',
+  '- Put the three boards next to each other on one page named "Directions".',
+  '',
+];
 
 function designerPrompt(p: PromptParams): string {
   if (!p.task) throw new Error('designer prompt needs task');
@@ -329,13 +513,16 @@ function designerPrompt(p: PromptParams): string {
     .slice(0, Math.max(0, tasks.findIndex((t) => t.id === p.task!.id)))
     .map((t) => `- ${t.id} ${t.title}: notes at ${path.join(p.jobDir, 'design', t.id, 'notes.md')}, previews at ${path.join(p.jobDir, 'design', t.id, 'previews')}`)
     .join('\n');
+  const penpot = usesPenpot(p.job, p.task);
+  const directions = p.task.id === DIRECTIONS;
+  const first = directions || (p.task.id === tasks[0]?.id && !p.job.direction);
   return [
     commonHeader(p, `${notesPath} and ${previewsDir}/`),
     '',
     projectRulesBlock(p.repoRoot),
     '',
     '## Your job',
-    `Design task ${p.task.id}: ${p.task.title}`,
+    directions ? p.task.title : `Design task ${p.task.id}: ${p.task.title}`,
     '',
     `Goal: ${p.task.goal}`,
     `Deliverable: ${p.task.deliverable}`,
@@ -347,23 +534,89 @@ function designerPrompt(p: PromptParams): string {
     `Tool notes from config: ${p.job.config.design.notes}`,
     'Use the design tool through the MCP server configured in your harness. The editable design stays in the tool. Record a source link or local source path in notes.md.',
     '',
-    '## Mood-board references (read them; inspiration not copying)',
+    ...(p.progress
+      ? ['## Where this task stands', 'An earlier conversation worked on this task. Go on from there and do not start over. Do not read references or files again unless you need a detail.', fenceUntrusted(p.progress), '']
+      : []),
+    ...(directions ? THREE_DIRECTIONS : directionSection(p)),
+    ...(p.critique
+      ? [
+          '## Corrections from the critic',
+          'The design of this task exists: the boards are named in notes.md. A critic compared it with the references, the plan and the direction. Correct every finding on those boards, change nothing else, and export each changed board again. Then add a section "Corrections" to notes.md with one line for each finding. When a finding is wrong, leave it and say why there.',
+          fenceUntrusted(p.critique),
+          '',
+        ]
+      : []),
+    '## Work in few steps',
+    'Every step sends this whole conversation again, so many small steps and long tool results are what makes a design expensive.',
+    '- Decide the layout, colors and type first. Then build a whole section in one call.',
+    '- Long tasks are split into several conversations. When you are told that the step limit is reached, answer with a summary for the next one: what is finished, the file, page and board ids, your colors, type and spacing, and what is still to do.',
+    '',
+    ...artworkSection(p, penpot, first),
+    ...iconSection(p, penpot),
+    ...effectSection(p),
+    ...(penpot ? ['## Penpot in short', PENPOT_GUIDE, ''] : []),
+    '## Mood-board references (inspiration, not copying)',
+    'The section "References" of the plan says what to take from each one. Open each file that fits this task once, and also those that the plan calls "not seen". Take the reason why it works, such as scale, overlap, depth and contrast, and not its words, brand or colors.',
     refs.length ? refs.map((r) => `- ${path.join(p.referencesDir, r)}`).join('\n') : 'No reference files. Write "References used: none" in notes.md.',
     '',
     '## Plan',
-    plan.trim() || '(missing)',
+    planForTask(plan, directions ? tasks[0].id : p.task.id, tasks) || '(missing)',
     previousApproved ? `\n## Previously approved tasks\n${previousApproved}` : '',
     '',
     '### Human feedback',
-    feedbackBlock(p.jobDir, [{ dir: taskDir, label: `design/${p.task.id}` }]),
+    feedbackBlock(p.jobDir, [{ dir: path.join(p.jobDir, 'design', DIRECTIONS), label: `design/${DIRECTIONS}` }, ...(directions ? [] : [{ dir: taskDir, label: `design/${p.task.id}` }])]),
     '',
     '## Output',
-    `1. Export at least one real raster preview image (PNG, JPG or WebP) into ${previewsDir}/. Do not use SVG or HTML previews. Name them clearly (for example 01-desktop.png, 02-mobile.png).`,
-    `2. Write ${notesPath} last: saving it marks the task as finished. Start with "## Summary" (3-5 bullets). Include: decisions, tool used, source link or path of the editable design, and a "References used:" section listing the reference files you actually used (or none).`,
+    directions
+      ? penpot
+        ? '1. Export the three boards with export_shape. ds-factory saves the pictures. Name them in notes.md, each on a line of its own under "Previews:", as "- A.png = <id of the board>", and the same for B.png and C.png.'
+        : `1. Export the three boards as PNG, JPG or WebP into ${previewsDir}/, named A.png, B.png and C.png.`
+      : penpot
+      ? '1. Export every finished board with export_shape. ds-factory saves the pictures. In notes.md, name each one that the human must see, on a line of its own under "Previews:", as "- 01-desktop.png = <id of the board>".'
+      : `1. Export at least one real raster preview image (PNG, JPG or WebP) into ${previewsDir}/. Do not use SVG or HTML previews. Name them clearly (for example 01-desktop.png, 02-mobile.png).`,
+    `2. Write ${notesPath} last: saving it marks the task as finished. Start with "## Summary" (3-5 bullets). Include: decisions, tool used, source link or path of the editable design, and a "References used:" section listing the reference files you actually used (or none).${directions ? ' Then one section for each direction, "## A: <short name>", "## B: <short name>" and "## C: <short name>", each with two or three plain sentences for the human: the idea, what it takes from which reference, and what it is good at.' : ''}`,
     '3. Do not modify application source files, the plan, or any other job artifact.',
     'If the design tool MCP is unavailable, say so clearly in notes.md and still explain what is blocked; the job will be escalated to the human.',
   ].join('\n');
 }
+
+/** The pictures of the design, for the roles that build it. */
+function artworkFiles(p: PromptParams): string[] {
+  if (!p.artwork?.length) return [];
+  return [
+    '### Pictures in the design',
+    'The builder copies the files into the assets of the project, in a size that fits the web. A missing one gets a plain block of the same size that is easy to replace.',
+    ...p.artwork.map((a) => `- ${a.name} (${a.size}): ${a.shows}. ${a.path ?? 'Missing.'}`),
+    '',
+  ];
+}
+
+/** The icons and the effect, for the roles that build them. */
+function iconsAndEffect(p: PromptParams): string[] {
+  return [
+    ...(p.icons
+      ? [
+          '### Icons in the design',
+          isKnownSet(p.icons)
+            ? `All icons come from ${iconTitle(p.icons)}. The notes list their names. Use the package that the project has for this set. Without one, add the official package for its framework, or save only the SVG files that are used. Import single icons, never the whole set.`
+            : 'All icons are the ones that the project already has. The notes list their names.',
+          'Draw none yourself and take none from another set. An icon without words needs a name for screen readers, any other is hidden from them.',
+          '',
+        ]
+      : []),
+    ...(p.effect ? ['### The moving effect', effectText(p.effect), 'The notes of the designer have the exact colors and speed. These rules always apply:', ...EFFECT_RULES.map((r) => `- ${r}`), ''] : []),
+  ];
+}
+
+/** Without these, an effect makes a page slow, unreadable or unusable for some people. */
+const EFFECT_RULES = [
+  'The still version is plain CSS and is there from the first paint. The effect fades in over it, so nothing is empty or jumps while it loads.',
+  'Use CSS when it is enough. Otherwise write one small WebGL fragment shader on one canvas. Add no 3D or shader package that the project does not have already.',
+  'The still version stays with "prefers-reduced-motion: reduce", without WebGL, when the shader does not compile and when the context is lost.',
+  'It must run on simple built-in graphics: at most 1 canvas pixel for each CSS pixel, or half of that when nobody sees the difference, and at most 30 frames per second. Measure the first 60 frames. When they take more than 40 ms on average, go back to the still version.',
+  'Stop drawing while the canvas is not on the screen or the tab is hidden. Free the context, the listeners and the frames when the component goes away.',
+  'The canvas is hidden from screen readers and takes no clicks. Words over it keep a contrast of 4.5:1 at every moment.',
+];
 
 function specWriterPrompt(p: PromptParams): string {
   const develop = jobType(p.job) === 'develop';
@@ -388,7 +641,7 @@ function specWriterPrompt(p: PromptParams): string {
     '## Approved plan',
     plan.trim() || '(missing)',
     '',
-    ...(develop ? [] : ['## Approved design artifacts', designFiles.join('\n') || '(none)', '']),
+    ...(develop ? [] : ['## Approved design artifacts', designFiles.join('\n') || '(none)', '', ...artworkFiles(p), ...iconsAndEffect(p)]),
     '## Output',
     `Write exactly one file: ${out}`,
     'Start with `## Summary` (3-5 bullets), then: Problem, Solution, User Stories (numbered), Implementation Decisions, Testing Decisions (tie acceptance criteria to the app routes and to config checks/browser smoke), Out of Scope, and the exact hash line from above. Keep it practical for a builder agent.',
@@ -426,7 +679,7 @@ function builderPrompt(p: PromptParams): string {
     '### Spec (approved)',
     spec.trim() || '(missing)',
     '',
-    ...(develop ? [] : ['### Approved design artifacts', approvedDesign.join('\n') || '(none)', '']),
+    ...(develop ? [] : ['### Approved design artifacts', approvedDesign.join('\n') || '(none)', '', ...artworkFiles(p), ...iconsAndEffect(p)]),
     '### Plan',
     plan.trim() || '(missing)',
     '',
@@ -462,6 +715,7 @@ function reviewerCodePrompt(p: PromptParams): string {
     '',
     security ? '### Security focus\nIntake flagged this job high risk or security-relevant. Explicitly audit auth, input handling, injection, secrets, unsafe HTML and dependency changes.' : '',
     'Check correctness, scope, readability, architecture, performance, and whether tests/checks were weakened, skipped or special-cased. Review only the work in the diff plus enough context to judge it.',
+    ...(p.effect ? ['', '### Rules for the moving effect', 'A broken rule is a real defect:', ...EFFECT_RULES.map((r) => `- ${r}`)] : []),
     '',
     '### Spec',
     p.previousReview ? `Read the parts that the new changes touch: ${path.join(p.jobDir, 'spec.md')}` : spec.trim() || '(missing)',
@@ -477,6 +731,59 @@ function reviewerCodePrompt(p: PromptParams): string {
     'Start with `## Summary` (3-5 bullets), then findings (severity, file:line, issue). End with a standalone line:',
     '`VERDICT: PASS` or `VERDICT: CHANGES`',
     'CHANGES only for real defects or scope/spec violations. Minor nits do not block. Write the review file only; never touch the app source.',
+  ].join('\n');
+}
+
+/** Looks at a design before the human does. The one who made it does not see its flaws. */
+function criticPrompt(p: PromptParams): string {
+  const task = p.task!;
+  const dir = path.join(p.jobDir, 'design', task.id);
+  const previews = path.join(dir, 'previews');
+  const plan = readIfExists(path.join(p.jobDir, 'plan.md'));
+  const refs = listFiles(p.referencesDir).filter(isPicture);
+  const earlier = listFiles(dir).filter((f) => /^critique-\d+\.md$/.test(f)).map((f) => path.join(dir, f)).filter((f) => f !== p.outputPath);
+  return [
+    commonHeader(p, p.outputPath!),
+    '',
+    projectRulesBlock(p.repoRoot),
+    '',
+    '## Your job',
+    `You are a design director who sees this design for the first time. Find what makes it look generated, unfinished or generic, before the human sees it. Design task ${task.id}: ${task.title}`,
+    `Goal: ${task.goal}`,
+    `Done when: ${task.done_when}`,
+    '',
+    '### The design',
+    listFiles(previews).map((f) => `- ${path.join(previews, f)}`).join('\n') || '(no pictures)',
+    `Notes of the designer: ${path.join(dir, 'notes.md')}`,
+    '',
+    ...directionSection(p, true),
+    '### References',
+    refs.length ? refs.map((r) => `- ${path.join(p.referencesDir, r)}`).join('\n') : 'None.',
+    '',
+    ...(p.artwork?.length ? ['### Pictures that the design needs', ...p.artwork.map((a) => `- ${a.name}: ${a.shows}. ${a.path ?? 'Missing, so a plain rectangle is right for now.'}`), ''] : []),
+    '### Plan',
+    planForTask(plan, task.id, p.tasks ?? []) || '(missing)',
+    '',
+    '### Human feedback',
+    feedbackBlock(p.jobDir, [{ dir: path.join(p.jobDir, 'design', DIRECTIONS), label: `design/${DIRECTIONS}` }, { dir, label: `design/${task.id}` }]),
+    '',
+    ...(earlier.length ? ['### Your earlier remarks', 'Check first that each of these is corrected. An open one is a finding again, unless the notes give a good reason.', ...earlier.map((f) => fenceUntrusted(readIfExists(f).trim())), ''] : []),
+    '## How to look',
+    '1. Open every picture of the design and note what you see, before you read the notes of the designer.',
+    '2. Open the references that the plan names for this task, and put the design beside them in your mind: scale, depth, contrast of type sizes, how picture and words belong together.',
+    '3. Look for these, in this order:',
+    '   - Broken: words that are missing, cut off, overlapping or not centered in their button; uneven gaps between equal things; forgotten shapes; a hard edge where something should fade out; things that nearly line up.',
+    '   - Weak: nothing catches the eye first; a large empty area without a purpose; all sizes alike; a key picture that is small or stands alone beside the text; much timider than the references.',
+    '   - Generic: it would fit any other company; rows of the same rounded card; decoration without a meaning; pictures, 3D objects or icons drawn from simple shapes; icons of different styles or weights; icons that only decorate.',
+    ...(p.effect ? [`   - The effect (${p.effect.where}): the design shows its still version. It must support the main idea and not compete with it, and words over it must be easy to read. Do not ask for motion, and do not miss it in a task that does not include that place.`] : []),
+    '   - Not what was agreed: something that the plan, the direction or the human asked for is missing or different.',
+    '4. Report only what you can point at. A rectangle named "Artwork" is right while the picture is missing: judge only its size and place. Do not ask for another direction, new content or things that a static picture cannot show.',
+    '',
+    '## Output',
+    `Write exactly one file: ${p.outputPath}`,
+    'Start with `## Summary` (3-5 bullets, the first one says what the eye sees first). Then `## Findings`: a numbered list, at most 6, the most visible first. Each has the picture and the place, what is wrong, and the correction with numbers where possible ("move the menu items to equal gaps of 40 px"). End with a standalone line:',
+    '`VERDICT: PASS` or `VERDICT: CHANGES`',
+    'CHANGES when a client would notice at least one finding. PASS when only small remarks are left. If you cannot see the pictures, use neither: write only that sentence, without a verdict.',
   ].join('\n');
 }
 
@@ -510,6 +817,8 @@ function reviewerDesignPrompt(p: PromptParams): string {
     `\nBuild report:\n${build.trim() || '(missing)'}`,
     '',
     `Check ${develop ? 'unwanted visual changes' : 'visual fidelity to approved previews'}, states, responsive behavior (desktop/mobile), accessibility basics, and UX consistency. Report concrete defects only${develop ? ' that this change caused' : ''}. If ${develop ? 'screenshots' : 'previews or screenshots'} are missing or unreadable, use CHANGES and say why.`,
+    ...(!develop && p.effect ? [`The design has a moving effect (${p.effect.where}). A screenshot shows one moment of it or its still version, and both are right. Report it only when words over it are hard to read, or when neither can be seen.`] : []),
+    ...(!develop && p.icons ? ['Icons must be the ones from the design, in one style. Report icons that are drawn by hand, come from another set or are emoji.'] : []),
     '',
     '## Output',
     `Write exactly one file: ${out}`,
@@ -580,7 +889,7 @@ export function buildPrompt(p: PromptParams): string {
       case 'reviewer-code':
         return reviewerCodePrompt(p);
       case 'reviewer-design':
-        return reviewerDesignPrompt(p);
+        return p.task ? criticPrompt(p) : reviewerDesignPrompt(p);
       case 'approver':
         return approverPrompt(p);
     }

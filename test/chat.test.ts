@@ -9,7 +9,8 @@ import { AgentTimeoutError } from '../src/adapters/index.js';
 import { chatScript, firstMessage } from '../src/adapters/chatWindow.js';
 import { runSessionAgent } from '../src/adapters/session.js';
 import { approveJob } from '../src/commands/actions.js';
-import { loadConfig, resolveRole } from '../src/core/config.js';
+import { modelIdsConfigured } from '../src/commands/doctor.js';
+import { loadConfig, resolveRole, validateConfig } from '../src/core/config.js';
 import type { AgentRequest } from '../src/core/types.js';
 
 const request = (over: Partial<AgentRequest> = {}): AgentRequest => ({
@@ -97,6 +98,23 @@ test('chat mode: a role that takes too long is not started a second time', async
     assert.deepEqual([job.stage, job.reason, job.resumeStage], ['needs-human', 'agent-error', 'design']);
     assert.deepEqual(roles(calls), ['designer']);
   });
+});
+
+test('chat mode: the model of the chat counts, for OpenCode and Claude Code, and the config needs no models', () => {
+  for (const [name, command] of [['opencode', 'opencode'], ['claude-code', 'claude']]) {
+    const config = (harness: object, roles: object = {}) =>
+      validateConfig({ project: { root: '.', setup: [], checks: [] }, design: { tool: 'Penpot', notes: 'n' }, default_harness: name, harnesses: { [name]: { command, ...harness } }, roles });
+    const chat = config({}, { designer: {}, planner: { model: 'gone' } });
+    assert.equal(resolveRole(chat, 'designer').mode, 'session');
+    assert.equal(resolveRole(chat, 'planner').modelId, '');
+    assert.deepEqual(modelIdsConfigured(config({ models: { smart: 'provider/smart-model' } })), { ok: true, problems: [] });
+    assert.throws(() => config({ mode: 'cli' }), /models/);
+    assert.throws(() => resolveRole(config({ session: { command: 'my-tool {model}' } }), 'planner'), /not found/);
+    for (const platform of ['win32', 'darwin'] as const) {
+      const script = chatScript(request({ harness: name, command, modelId: 'config/model' }), INSTRUCTION, undefined, platform);
+      assert.doesNotMatch(script, /--model|config\/model/);
+    }
+  }
 });
 
 test('config: chat windows open unless they are turned off', async () => {

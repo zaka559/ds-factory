@@ -157,6 +157,9 @@ test('init --new: preset config, references, gitignore, initial commit; rerun ke
       assert.deepEqual(Object.keys(config.harnesses), ['opencode']);
       assert.equal(config.roles.designer?.model, 'vision');
 
+      assert.equal(config.harnesses.opencode.mode, 'session');
+      assert.equal(modelIdsConfigured(config).ok, true, 'chat mode uses no model ids');
+      config.harnesses.opencode.mode = 'cli';
       const placeholders = modelIdsConfigured(config);
       assert.equal(placeholders.ok, false);
       assert.equal(placeholders.problems.length, 3);
@@ -510,6 +513,8 @@ test('doctor: reports every check and flags placeholder model ids', async () => 
       // New-project placeholder config: doctor fails with placeholder + missing harness errors.
       const fresh = newDir(env, 'fresh');
       initProject(fresh, { new: true, delivery: 'local' });
+      const freshConfig = path.join(fresh, '.ds-factory', 'config.yaml');
+      fs.writeFileSync(freshConfig, fs.readFileSync(freshConfig, 'utf8').replace('    mode: session\n', '    mode: cli\n'));
       const freshReport = runDoctor(fresh);
       assert.equal(freshReport.ok, false);
       const freshMap = new Map(freshReport.checks.map((c) => [c.name, c]));
@@ -553,8 +558,8 @@ test('doctor: modelIdsConfigured accepts real ids and flags placeholder variants
     design: { tool: 'pen.dev', notes: 'x' },
     default_harness: 'opencode',
     harnesses: {
-      opencode: { command: 'opencode', models: { fast: 'anthropic/claude-haiku-4-5', smart: 'openai/gpt-5' } },
-      'claude-code': { command: 'claude', models: { fast: 'haiku', smart: 'opus' } },
+      opencode: { command: 'opencode', mode: 'cli', models: { fast: 'anthropic/claude-haiku-4-5', smart: 'openai/gpt-5' } },
+      'claude-code': { command: 'claude', mode: 'cli', models: { fast: 'haiku', smart: 'opus' } },
     },
   });
   assert.deepEqual(modelIdsConfigured(base), { ok: true, problems: [] });
@@ -563,7 +568,7 @@ test('doctor: modelIdsConfigured accepts real ids and flags placeholder variants
       project: { root: '.', setup: [], checks: [] },
       design: { tool: 'pen.dev', notes: 'x' },
       default_harness: 'opencode',
-      harnesses: { opencode: { command: 'opencode', models: { fast: 'good/model', smart: bad } } },
+      harnesses: { opencode: { command: 'opencode', mode: 'cli', models: { fast: 'good/model', smart: bad } } },
     });
     const res = modelIdsConfigured(cfg);
     assert.equal(res.ok, false, `expected placeholder ${bad} to be flagged`);
@@ -1740,7 +1745,7 @@ test('cli: init + doctor through the CLI', async () => {
           rules: {},
           notes: [],
         });
-        assert.equal(await runCli(['init', '--new', '--yes', '--delivery', 'local'], init.io, { detect }), 0);
+        assert.equal(await runCli(['init', '--new', '--yes', '--mode', 'cli', '--delivery', 'local'], init.io, { detect }), 0);
         const text = init.out.join('\n');
         assert.match(text, /ds-factory initialized in/);
         assert.match(text, /config: created \.ds-factory\/config\.yaml/);

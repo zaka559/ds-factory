@@ -78,6 +78,20 @@ export function validateConfig(raw: unknown): ProjectConfig {
     tool: requireString(designRaw.tool, 'design.tool'),
     notes: requireString(designRaw.notes, 'design.notes'),
   };
+  if (designRaw.max_tokens !== undefined && designRaw.max_tokens !== null) {
+    const max = designRaw.max_tokens;
+    if (typeof max !== 'number' || !Number.isInteger(max) || max < 1) throw new Error('design.max_tokens must be a positive whole number');
+    design.max_tokens = max;
+  }
+  if (designRaw.directions !== undefined && designRaw.directions !== null) {
+    if (typeof designRaw.directions !== 'boolean') throw new Error('design.directions must be true or false');
+    design.directions = designRaw.directions;
+  }
+  if (designRaw.critic_rounds !== undefined && designRaw.critic_rounds !== null) {
+    const rounds = designRaw.critic_rounds;
+    if (typeof rounds !== 'number' || !Number.isInteger(rounds) || rounds < 0 || rounds > 5) throw new Error('design.critic_rounds must be a whole number from 0 to 5');
+    design.critic_rounds = rounds;
+  }
 
   const baseBranchRaw = root.base_branch ?? 'auto';
   if (typeof baseBranchRaw !== 'string' || baseBranchRaw.trim() === '') {
@@ -89,17 +103,18 @@ export function validateConfig(raw: unknown): ProjectConfig {
   const harnesses: Record<string, HarnessConfig> = {};
   for (const [name, value] of Object.entries(harnessesRaw)) {
     const h = requireObject(value, `harnesses.${name}`);
-    const modelsRaw = requireObject(h.models, `harnesses.${name}.models`);
+    const modeRaw = h.mode ?? 'session';
+    if (modeRaw !== 'cli' && modeRaw !== 'session') {
+      throw new Error(`harnesses.${name}.mode must be "cli" or "session"`);
+    }
+    // In chat mode the model of each chat does the work, so models may be left out.
+    const modelsRaw = modeRaw === 'session' && h.models === undefined ? {} : requireObject(h.models, `harnesses.${name}.models`);
     const models: Record<string, string> = {};
     for (const [alias, modelId] of Object.entries(modelsRaw)) {
       models[alias] = requireString(modelId, `harnesses.${name}.models.${alias}`);
     }
-    if (Object.keys(models).length === 0) {
+    if (modeRaw === 'cli' && Object.keys(models).length === 0) {
       throw new Error(`harnesses.${name}.models must define at least one model`);
-    }
-    const modeRaw = h.mode ?? 'session';
-    if (modeRaw !== 'cli' && modeRaw !== 'session') {
-      throw new Error(`harnesses.${name}.mode must be "cli" or "session"`);
     }
     let sessionCfg: HarnessSessionConfig | undefined;
     if (h.session !== undefined) {
@@ -134,14 +149,15 @@ export function validateConfig(raw: unknown): ProjectConfig {
       throw new Error(`unknown role "${name}"`);
     }
     const r = requireObject(value, `roles.${name}`);
-    const model = requireString(r.model, `roles.${name}.model`);
     let harness: string | undefined;
     if (r.harness !== undefined) {
       harness = requireString(r.harness, `roles.${name}.harness`);
       if (!harnesses[harness]) throw new Error(`roles.${name}.harness "${harness}" is not defined`);
     }
     const effectiveHarness = harness ?? defaultHarness;
-    if (!(model in harnesses[effectiveHarness].models)) {
+    const inChat = harnesses[effectiveHarness].mode === 'session';
+    const model = inChat && r.model === undefined ? 'smart' : requireString(r.model, `roles.${name}.model`);
+    if (!inChat && !(model in harnesses[effectiveHarness].models)) {
       throw new Error(
         `roles.${name}.model "${model}" is not a model alias in harness "${effectiveHarness}"`,
       );
@@ -205,13 +221,14 @@ export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
   const harnessName = roleCfg.harness ?? config.default_harness;
   const harness = config.harnesses[harnessName];
   if (!harness) throw new Error(`harness "${harnessName}" for role ${role} is not configured`);
-  const modelId = harness.models[roleCfg.model];
-  if (!modelId) {
+  const mode = harness.mode ?? 'session';
+  const modelId = harness.models[roleCfg.model] ?? '';
+  if (!modelId && (mode === 'cli' || harness.session?.command?.includes('{model}'))) {
     throw new Error(`model alias "${roleCfg.model}" for role ${role} not found in harness ${harnessName}`);
   }
   return {
     harnessName,
-    mode: harness.mode ?? 'session',
+    mode,
     command: harness.command,
     extraArgs: harness.extra_args ?? [],
     modelId,

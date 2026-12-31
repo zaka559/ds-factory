@@ -42,7 +42,7 @@ export function defaultAnswers(project: ProjectSection): SetupAnswers {
   return {
     harnesses: [{ name: 'opencode', models: PLACEHOLDER_MODELS }],
     defaultHarness: 'opencode',
-    mode: 'cli',
+    mode: 'session',
     design: designFor('penpot'),
     project,
     rules: {},
@@ -81,14 +81,19 @@ export function renderConfig(answers: SetupAnswers): string {
   lines.push('design:');
   lines.push(`  tool: ${yamlStr(answers.design.tool)}`);
   lines.push(`  notes: ${yamlStr(answers.design.notes)}`);
+  const max = answers.design.max_tokens;
+  lines.push(`  ${max ? '' : '# '}max_tokens: ${max ?? 3000000} # for one design task, checked after every conversation; then ds-factory asks you`);
+  const { directions, critic_rounds: rounds } = answers.design;
+  lines.push(`  ${directions === undefined ? '# ' : ''}directions: ${directions ?? true} # for a new look: three rough layouts first, and you pick one`);
+  lines.push(`  ${rounds === undefined ? '# ' : ''}critic_rounds: ${rounds ?? 2} # how often a critic may send a design back before you see it; 0 = no critic`);
   lines.push('');
   lines.push(`base_branch: ${yamlStr(answers.baseBranch)} # jobs start from and deliver to this branch; "auto" = origin HEAD, else main/master`);
   lines.push('');
-  lines.push('# mode: cli     = ds-factory runs the harness itself. Agents run unattended, as your user account.');
+  lines.push('# mode: session = each role gets a new chat window that you watch. The model that you select in that chat does the work; the ids below are not used.');
+  lines.push('#   To open the chats yourself, add `session: { open: false }` to the harness.');
+  lines.push('# mode: cli     = ds-factory runs the harness itself, with the models below. Agents run unattended, as your user account.');
   lines.push('#   opencode    -> `opencode run --format json --auto --model <id> ...`');
   lines.push('#   claude-code -> `claude -p --output-format json --model <id> <extra_args>`');
-  lines.push('# mode: session = each role gets a new chat window that you watch. The model of that chat does the work; the ids below are not used.');
-  lines.push('#   To open the chats yourself, add `session: { open: false }` to the harness.');
   lines.push('# models map aliases (fast/smart/vision or any name you use in roles) to real model ids.');
   lines.push(`default_harness: ${answers.defaultHarness}`);
   lines.push('harnesses:');

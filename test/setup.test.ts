@@ -303,9 +303,9 @@ const CLAUDE_ANSWERS = { harnesses: [{ name: 'claude-code' as const, models: { f
 test('render config: only selected harnesses, explicit mode and model aliases', () => {
   const config = parseConfig(answersWith());
   assert.deepEqual(Object.keys(config.harnesses), ['opencode']);
-  assert.equal(config.harnesses.opencode.mode, 'cli');
+  assert.equal(config.harnesses.opencode.mode, 'session');
   assert.deepEqual(config.harnesses.opencode.models, { fast: 'p/f', smart: 'p/s', vision: 'p/v' });
-  assert.match(renderConfig(answersWith({ mode: 'session' })), /mode: session/);
+  assert.match(renderConfig(answersWith({ mode: 'cli' })), /^ {4}mode: cli$/m);
 });
 
 test('render config: designer roles use the vision model', () => {
@@ -323,7 +323,7 @@ test('render config: designer roles use the vision model', () => {
 });
 
 test('render config: Claude Code gets a permission mode only when it runs unattended', () => {
-  assert.deepEqual(parseConfig(answersWith(CLAUDE_ANSWERS)).harnesses['claude-code'].extra_args, ['--permission-mode', 'auto']);
+  assert.deepEqual(parseConfig(answersWith({ ...CLAUDE_ANSWERS, mode: 'cli' })).harnesses['claude-code'].extra_args, ['--permission-mode', 'auto']);
   assert.equal(parseConfig(answersWith({ ...CLAUDE_ANSWERS, mode: 'session' })).harnesses['claude-code'].extra_args, undefined);
 });
 
@@ -429,13 +429,14 @@ test('recommended: the installed harness is used, OpenCode when both are', () =>
   assert.equal(claude.design.tool, 'Figma');
   const both = recommendedAnswers(machine(OPENCODE, CLAUDE), {}).answers;
   assert.deepEqual(both.harnesses.map((h) => h.name), ['opencode']);
-  assert.equal(both.mode, 'cli');
+  assert.equal(both.mode, 'session');
   assert.equal(both.delivery, 'local');
 });
 
 test('recommended: no harness keeps placeholders and says which flag to pass', () => {
-  const { answers, warnings } = recommendedAnswers(machine(absent(OPENCODE), absent(CLAUDE)), {});
+  const { answers, warnings } = recommendedAnswers(machine(absent(OPENCODE), absent(CLAUDE)), { mode: 'cli' });
   assert.equal(answers.harnesses[0].models.smart, 'provider/smart-model');
+  assert.ok(!recommendedAnswers(machine(absent(OPENCODE), absent(CLAUDE)), {}).warnings.some((w) => w.includes('--model-fast')), 'chat mode needs no ids');
   assert.ok(warnings.some((w) => w.includes('--model-fast')));
   assert.ok(warnings.some((w) => /not installed/.test(w)));
 });
@@ -450,7 +451,7 @@ test('recommended: free models first, then low cost, never premium', () => {
 });
 
 test('recommended: vision falls back to another provider, never to a higher price', () => {
-  const pick = (...models: ModelInfo[]) => recommendedAnswers(machine(withModels(...models), CLAUDE), {});
+  const pick = (...models: ModelInfo[]) => recommendedAnswers(machine(withModels(...models), CLAUDE), { mode: 'cli' });
   assert.equal(pick(model('opencode/a', 0, false), model('beta/v', 0, true)).answers.harnesses[0].models.vision, 'beta/v');
   const none = pick(model('opencode/a', 0, false), model('beta/v', 4, true));
   assert.equal(none.answers.harnesses[0].models.vision, 'provider/vision-model');
@@ -493,8 +494,11 @@ test('summaries: detection and answers name what matters', () => {
   assert.match(found, /OpenCode 2\.2\.6, 6 models, pencil connected/);
   assert.match(found, /Claude Code not found/);
   assert.match(describeDetection(machine({ ...OPENCODE, models: [], mcp: undefined }, CLAUDE)).join('\n'), /models could not be listed, MCP servers could not be checked/);
-  const text = summarizeAnswers(answersWith(CLAUDE_ANSWERS));
+  const text = summarizeAnswers(answersWith({ ...CLAUDE_ANSWERS, mode: 'cli' }));
   for (const part of ['opus', 'haiku', '--permission-mode auto', 'Penpot', 'local', 'npm run lint']) assert.ok(text.includes(part), part);
+  const chat = summarizeAnswers(answersWith(CLAUDE_ANSWERS));
+  assert.match(chat, /you run them in your chat \(its model does the work\)/);
+  assert.doesNotMatch(chat, /opus|haiku/, 'chat mode names no models');
 });
 
 // ---------------------------------------------------------------------------
@@ -537,13 +541,14 @@ function scripted(script: Array<[RegExp, string]> = [], cancelAt = Infinity): { 
   };
 }
 
+/** With mode cli, so that the model questions are asked. */
 function wizardInput(patch: Partial<WizardInput> = {}): WizardInput {
   const detection = patch.detection ?? machine(OPENCODE, CLAUDE);
   const flags = patch.flags ?? {};
   return {
     detection,
     flags,
-    initial: recommendedAnswers(detection, flags).answers,
+    initial: { ...recommendedAnswers(detection, flags).answers, mode: 'cli' },
     askRules: true,
     gitAuthorSet: true,
     githubProblems: () => [],
@@ -624,10 +629,12 @@ test('wizard: explains what unattended and chat mode mean', async () => {
   for (const part of ['without asking for each permission', 'your user account', 'paid models', 'model selected in that chat does the work']) {
     assert.ok(notes.includes(part), part);
   }
-  assert.doesNotMatch(notes, /advice only/);
+  assert.doesNotMatch(notes, /Nothing to choose here/);
   const session = scripted([[/^2\/6/, 'session']]);
   assert.equal((await runWizard(wizardInput(), session.ui))?.mode, 'session');
-  assert.match(session.notes.join('\n'), /advice only/);
+  assert.match(session.notes.join('\n'), /Nothing to choose here/);
+  assert.ok(!session.asked.some((a) => /^3\/6/.test(a.message)), 'chat mode asks for no models');
+  assert.deepEqual(session.asked.find((a) => /^2\/6/.test(a.message))?.choices.map((c) => [c.value, c.hint]), [['session', 'recommended'], ['cli', undefined]]);
 });
 
 test('wizard: presets show ids and prices, and empty ones are hidden', async () => {
@@ -787,12 +794,18 @@ test('init --yes: writes the recommendations and says what will run', async () =
     const res = await cli(dir, ['init', '--yes'], { prompter: scripted([[/./, 'never asked']]).ui });
     assert.equal(res.code, 0, res.err);
     const config = loadConfig(dir);
-    assert.equal(config.harnesses.opencode.mode, 'cli');
-    assert.equal(config.harnesses.opencode.models.smart, 'opencode/free-text');
-    for (const part of ['OpenCode 2.2.6', 'opencode/free-text', 'run unattended', '--mode session']) assert.ok(res.out.includes(part), part);
+    assert.equal(config.harnesses.opencode.mode, 'session');
+    for (const part of ['OpenCode 2.2.6', 'model that you select in that chat', '--mode cli']) assert.ok(res.out.includes(part), part);
     assert.equal(res.out.split('\n').at(-1), 'Next: npx ds-factory brief <file>');
     assert.doesNotMatch(res.out, /^\[OK/m);
     assert.match(res.out, /Doctor: OK|^\[(WARN|ERROR)/m);
+  });
+  await withDir(async (dir) => {
+    const res = await cli(dir, ['init', '--yes', '--mode', 'cli']);
+    assert.equal(res.code, 0, res.err);
+    assert.equal(loadConfig(dir).harnesses.opencode.mode, 'cli');
+    assert.equal(loadConfig(dir).harnesses.opencode.models.smart, 'opencode/free-text');
+    for (const part of ['opencode/free-text', 'run unattended', '--mode session']) assert.ok(res.out.includes(part), part);
   });
 });
 
@@ -805,9 +818,8 @@ test('init without a terminal: nothing is written, and each open question is lis
     assert.equal(res.code, 1);
     assert.deepEqual(fs.readdirSync(dir), []);
     assert.match(res.out, /nothing was written/);
-    for (const part of ['--mode', '--model-fast', '--model-smart', '--model-vision', 'opencode/free-text', '--delivery', '--base', '--yes', 'PowerShell']) {
-      assert.ok(res.out.includes(part), part);
-    }
+    for (const part of ['--mode', '--delivery', '--base', '--yes', 'PowerShell']) assert.ok(res.out.includes(part), part);
+    assert.doesNotMatch(res.out, /--model-(fast|smart|vision)/, 'chat mode uses no model ids');
     assert.match(res.out, /--design-tool .*penpot \(connected\), pencil \(connected\), figma \(not connected\)/);
     assert.doesNotMatch(res.out, /--harness/, 'only one harness is installed');
 
@@ -816,10 +828,11 @@ test('init without a terminal: nothing is written, and each open question is lis
     assert.deepEqual(fs.readdirSync(dir), []);
     assert.doesNotMatch(partly.out, /^ {2}--(design-tool|mode) /m);
     assert.match(partly.out, /^ {2}--delivery /m);
+    for (const part of ['--model-fast', '--model-smart', '--model-vision', 'opencode/free-text']) assert.ok(partly.out.includes(part), part);
 
     const both = await cli(dir, ['init'], { detect: async () => structuredClone(machine(OPENCODE, CLAUDE)) });
     assert.match(both.out, /^ {2}--harness .*opencode.*claude-code/m);
-    const none = await cli(dir, ['init'], { detect: async () => structuredClone(machine(absent(OPENCODE), absent(CLAUDE))) });
+    const none = await cli(dir, ['init', '--mode', 'cli'], { detect: async () => structuredClone(machine(absent(OPENCODE), absent(CLAUDE))) });
     assert.match(none.out, /^ {2}--harness /m);
     assert.match(none.out, /could not be checked/);
     assert.doesNotMatch(none.out, /provider\/fast-model/, 'a placeholder is not a recommendation');
@@ -1065,7 +1078,7 @@ test('reconfigure: the diff lists changed lines only', () => {
 
 test('init --reconfigure: shows the diff first, and cancelling keeps the file', async () => {
   await withDir(async (dir) => {
-    await cli(dir, ['init', '--yes']);
+    await cli(dir, ['init', '--yes', '--mode', 'cli']);
     const before = fs.readFileSync(configFile(dir), 'utf8');
     const script: Array<[RegExp, string]> = [[/provider/, 'alpha'], [/^3\/6 Models/, 'low']];
     const cancelled = scripted([...script, [/^Review/, 'cancel']]);
@@ -1095,6 +1108,7 @@ test('init --reconfigure --yes: changes only what the flags name', async () => {
     assert.deepEqual(config.harnesses.opencode.models, { fast: 'p/f', smart: 'p/x', cheap: 'p/c', vision: 'p/s' });
     assert.deepEqual(config.design, { tool: 'pen.dev', notes: 'my notes' });
     assert.equal(config.harnesses.opencode.mode, 'session');
+    assert.match(res.out, /Model ids count only with --mode cli/);
 
     const same = fs.readFileSync(configFile(dir), 'utf8');
     const again = await cli(dir, ['init', '--reconfigure', '--yes', '--model-smart', 'p/x'], { detect });
@@ -1141,7 +1155,7 @@ test('init --reconfigure: refused without a config, during a run, or for an unkn
 
 test('init --reconfigure: stops when the file changed while questions were open', async () => {
   await withDir(async (dir) => {
-    await cli(dir, ['init', '--yes']);
+    await cli(dir, ['init', '--yes', '--mode', 'cli']);
     const { ui } = scripted([[/^3\/6 Models/, 'pick'], [/smart model/, 'alpha/cheap']]);
     const select = ui.select;
     ui.select = async (o) => {
@@ -1174,7 +1188,7 @@ test('init --reconfigure: existing jobs keep their config', async () => {
 
 test('doctor: warns about text-only design models and disconnected design tools', async () => {
   await withDir(async (dir) => {
-    await cli(dir, ['init', '--yes', '--model-vision', 'opencode/free-text']);
+    await cli(dir, ['init', '--yes', '--mode', 'cli', '--model-vision', 'opencode/free-text']);
     const check = (name: string, harness: HarnessDetection) => runDoctor(dir, [harness]).checks.find((c) => c.name === name);
 
     const vision = check('vision-models', OPENCODE);
@@ -1196,7 +1210,7 @@ test('doctor: warns about text-only design models and disconnected design tools'
 
     await cli(dir, ['init', '--reconfigure', '--yes', '--mode', 'session']);
     assert.equal(check('vision-models', OPENCODE), undefined);
-    assert.equal(check('design-tool', { ...OPENCODE, mcp: [] }), undefined);
+    assert.equal(check('design-tool', { ...OPENCODE, mcp: [] })?.status, 'warn', 'the chat needs the design tool too');
   });
 });
 
@@ -1208,7 +1222,7 @@ test('doctor: the tool name of older configs is recognised as Pencil', () => {
 test('doctor: problems say how to fix them, and the CLI passes on what it detected', async () => {
   await withDir(async (dir) => {
     const none = machine(absent(OPENCODE), absent(CLAUDE));
-    await cli(dir, ['init', '--yes'], { detect: async () => none });
+    await cli(dir, ['init', '--yes', '--mode', 'cli'], { detect: async () => none });
     fs.writeFileSync(configFile(dir), fs.readFileSync(configFile(dir), 'utf8').replace('command: opencode', 'command: no-such-opencode'));
     const details = new Map(runDoctor(dir).checks.map((c) => [c.name, c.detail]));
     assert.match(details.get('harness:opencode') ?? '', /https:\/\/opencode\.ai\/docs\//);

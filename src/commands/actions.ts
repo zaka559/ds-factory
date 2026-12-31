@@ -5,7 +5,9 @@ import { jobDir, jobType, loadJob, resolveJob, saveJob } from '../core/jobs.js';
 import { ensureDir, writeFileAtomic, writeJsonAtomic } from '../core/fs.js';
 import { removeWorktree, repoRootOf } from '../core/git.js';
 import { withJobLockAsync } from '../core/lock.js';
-import { parsePlan, validateDesignNotes, validateTaskOutput } from '../core/contracts.js';
+import { DIRECTION_IDS, parseDirections, parsePlan, validateDesignNotes, validateTaskOutput } from '../core/contracts.js';
+import { artworkOf, saveArtwork } from '../core/artwork.js';
+import { DIRECTIONS } from '../core/directions.js';
 import { computeDesignHash, hashTaskDir, sha256File } from '../core/hash.js';
 import { verifyPlanApproval } from '../core/approvals.js';
 import { syncGithubLabels } from '../core/engine.js';
@@ -94,17 +96,27 @@ function tasksOf(dir: string): PlanTask[] {
 interface ApproveOptions {
   note?: string;
   approver?: string;
+  /** A, B or C at direction-review. */
+  pick?: string;
   now?: () => Date;
 }
 
-/** Approve the plan (plan-review) or the current design task (design-review). */
+/** Pictures of the plan that nobody added yet, as a sentence for the person. */
+function missingPictures(repoRoot: string, job: Job, dir: string): string {
+  const missing = artworkOf(repoRoot, dir).filter((a) => !a.path);
+  if (missing.length === 0) return '';
+  return ` Still missing: ${missing.map((a) => a.name).join(', ')}. The designer generates them if it has an image tool, otherwise it leaves a placeholder. To add your own: ds-factory artwork ${job.id} ${missing[0].name} <file>`;
+}
+
+/** Approve the plan (plan-review) or the current design task (design-review), or pick a direction (direction-review). */
 export async function approveJob(cwd: string, query: string, opts: ApproveOptions = {}): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
   return withJobLockAsync(dir, async () => {
     const job = loadJob(repoRoot, target.id);
-    requireStage(job, ['plan-review', 'design-review'], 'approve');
+    requireStage(job, ['plan-review', 'direction-review', 'design-review'], 'approve');
+    if (opts.pick !== undefined && job.stage !== 'direction-review') throw new Error(`Cannot pick a direction: job ${job.id} is at "${job.stage}".`);
     const approver = opts.approver ?? 'local-human';
     const time = (opts.now ?? (() => new Date()))().toISOString();
     const note = opts.note ?? '';
@@ -138,8 +150,19 @@ export async function approveJob(cwd: string, query: string, opts: ApproveOption
       ghComment(repoRoot, job, `ds-factory plan approved locally (hash \`${hash.slice(0, 12)}\`, ${tasks.length} design task(s)).`);
       return {
         job,
-        message: `Approved plan for ${job.id} (${tasks.length} task(s), hash ${hash.slice(0, 12)}). Next design task T1 is queued. Run "ds-factory run".`,
+        message: `Approved plan for ${job.id} (${tasks.length} task(s), hash ${hash.slice(0, 12)}). Next design task T1 is queued. Run "ds-factory run".${missingPictures(repoRoot, job, dir)}`,
       };
+    }
+
+    if (job.stage === 'direction-review') {
+      const directions = parseDirections(fs.readFileSync(path.join(dir, 'design', DIRECTIONS, 'notes.md'), 'utf8'));
+      const picked = directions.find((d) => d.id === opts.pick?.trim().toUpperCase());
+      if (!picked) throw new Error(`Pick one direction: ds-factory approve ${job.id} --pick ${DIRECTION_IDS.join('|')}`);
+      job.direction = { ...picked, ...(note ? { note } : {}) };
+      delete job.critic;
+      finish(repoRoot, job, job.stage, 'design');
+      ghComment(repoRoot, job, `ds-factory direction ${picked.id} (${picked.name}) was picked locally. The designer finishes it now.`);
+      return { job, message: `Picked direction ${picked.id} (${picked.name}) for ${job.id}. Run "ds-factory run" to finish the design.${missingPictures(repoRoot, job, dir)}` };
     }
 
     // design-review
@@ -216,7 +239,7 @@ export async function requestChanges(cwd: string, query: string, message: string
   if (!message.trim() && !type) throw new Error('A change request message is required (-m "...")');
   return withJobLockAsync(dir, async () => {
     const job = loadJob(repoRoot, target.id);
-    requireStage(job, type ? ['plan-review'] : ['plan-review', 'design-review'], type ? 'change the type' : 'request changes');
+    requireStage(job, type ? ['plan-review'] : ['plan-review', 'direction-review', 'design-review'], type ? 'change the type' : 'request changes');
     if (job.stage === 'plan-review') {
       const old = jobType(job);
       if (type === old && !message.trim()) throw new Error(`Job ${job.id} is already a ${type} job.`);
@@ -229,6 +252,13 @@ export async function requestChanges(cwd: string, query: string, message: string
       finish(repoRoot, job, prev, 'plan');
       return { job, message: `Recorded ${name} for ${job.id}. Planner will revise the plan on the next "ds-factory run".` };
     }
+    if (job.stage === 'direction-review') {
+      const folder = path.join(dir, 'design', DIRECTIONS);
+      const { name } = nextNumbered(folder, 'feedback');
+      writeFileAtomic(path.join(folder, name), `## Summary\n- Human wants other directions\n\n${message.trim()}\n`);
+      finish(repoRoot, job, job.stage, 'design');
+      return { job, message: `Recorded ${name} for ${job.id}. The designer makes three new directions on the next "ds-factory run".` };
+    }
     const tasks = tasksOf(dir);
     const task = tasks[job.taskIndex];
     if (!task) throw new Error(`No design task at index ${job.taskIndex}`);
@@ -236,6 +266,7 @@ export async function requestChanges(cwd: string, query: string, message: string
     ensureDir(taskDir);
     const { name } = nextNumbered(taskDir, 'feedback');
     writeFileAtomic(path.join(taskDir, name), `## Summary\n- Human requested changes to design task ${task.id}\n\n${message.trim()}\n`);
+    delete job.critic; // it checks the changed design again
     const prev = job.stage;
     finish(repoRoot, job, prev, 'design');
     return {
@@ -270,6 +301,24 @@ export async function feedbackJob(cwd: string, query: string, message: string): 
       job,
       message: `Feedback saved as ${name}. Job ${job.id} returns to build with a fresh round budget (round 1). Run "ds-factory run".`,
     };
+  });
+}
+
+/** Give a picture that the plan asks for, or replace one. The design changes only when the designer works again. */
+export async function addArtwork(cwd: string, query: string, name: string, data: Buffer): Promise<ActionResult> {
+  const repoRoot = rootOf(cwd);
+  const target = resolveJob(repoRoot, query);
+  const dir = jobDir(repoRoot, target.id);
+  return withJobLockAsync(dir, async () => {
+    const job = loadJob(repoRoot, target.id);
+    requireStage(job, ['plan-review', 'design', 'direction-review', 'design-review', 'needs-human'], 'add a picture');
+    const names = artworkOf(repoRoot, dir).map((a) => a.name);
+    if (!names.includes(name)) throw new Error(`The plan of ${job.id} asks for no picture "${name}". It asks for: ${names.join(', ') || 'none'}`);
+    saveArtwork(dir, name, data);
+    job.ownArtwork = [...new Set([...(job.ownArtwork ?? []), name])];
+    saveJob(repoRoot, job);
+    const later = job.stage === 'direction-review' ? ' It is used when you pick a direction.' : job.stage === 'design-review' ? ' To see it in the design, request changes.' : '';
+    return { job, message: `Picture "${name}" saved for ${job.id}.${later}` };
   });
 }
 
@@ -318,6 +367,8 @@ export async function redesignJob(cwd: string, query: string, message: string, t
     if (type) setType(job, type);
     delete job.planHash;
     delete job.designHash;
+    delete job.direction;
+    delete job.critic;
     job.taskApprovals = {};
     job.taskIndex = 0;
     archiveRounds(dir, job, archiveDir);
@@ -340,7 +391,7 @@ export async function rejectJob(cwd: string, query: string, message: string): Pr
   if (!message.trim()) throw new Error('A rejection reason is required (-m "...")');
   return withJobLockAsync(dir, async () => {
     const job = loadJob(repoRoot, target.id);
-    requireStage(job, ['plan-review', 'design-review', 'needs-info', 'needs-human'], 'reject');
+    requireStage(job, ['plan-review', 'direction-review', 'design-review', 'needs-info', 'needs-human'], 'reject');
     if (job.prNumber && job.deliveryMode === 'github') {
       runGh(['pr', 'close', String(job.prNumber), '--delete-branch'], repoRoot, { timeoutMs: 60_000 });
     }

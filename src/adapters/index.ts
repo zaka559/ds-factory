@@ -11,4 +11,4 @@ export async function runAgent(req: AgentRequest): Promise<AgentResult> {
   throw new Error(`Unsupported harness "${req.harness}". Supported: opencode, claude-code.`);
 }
 
-export { AgentProcessError, AgentTimeoutError } from './types.js';
+export { AgentLimitError, AgentProcessError, AgentTimeoutError } from './types.js';

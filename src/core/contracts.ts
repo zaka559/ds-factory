@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { JOB_TYPES, type IntakeResult, type JobType, type PlanTask } from './types.js';
+import { ICON_SETS, isKnownSet, type IconSet } from './icons.js';
+import { JOB_TYPES, type Direction, type IntakeResult, type JobType, type PlanTask } from './types.js';
 
 export function extractJsonBlocks(markdown: string): unknown[] {
   const blocks: unknown[] = [];
@@ -116,6 +117,97 @@ export function parsePlan(markdown: string): PlanTask[] {
   return tasks;
 }
 
+/** A picture that a design needs and that a design tool cannot draw. */
+export interface Artwork {
+  name: string;
+  shows: string;
+  size: string;
+  /** For an image generator, or for whoever makes the picture. */
+  prompt: string;
+  /** An existing picture, relative to docs/references. */
+  file?: string;
+}
+
+const MAX_ARTWORK = 6;
+
+/** One field of the data block of a plan. Plans of older versions have only the tasks. */
+function planField(markdown: string, field: string): unknown {
+  const blocks = extractJsonBlocks(markdown) as Array<Record<string, unknown>>;
+  return blocks.find((b) => b && typeof b === 'object' && Array.isArray(b.tasks))?.[field] ?? undefined;
+}
+
+/** The one icon set of a design. */
+export function parseIcons(markdown: string): IconSet | undefined {
+  const raw = planField(markdown, 'icons');
+  if (raw === undefined || isKnownSet(raw) || raw === 'project') return raw;
+  throw new Error(`plan "icons" must be one of ${Object.keys(ICON_SETS).join(', ')}, or "project" for the icons that the project already has`);
+}
+
+/** A moving effect that no design tool can show, so the builder makes it in code. */
+export interface Effect {
+  where: string;
+  looks: string;
+  moves: string;
+  /** What it does with the mouse. Most effects do nothing. */
+  mouse?: string;
+  /** What people see who turned motion off, and what the design shows. */
+  still: string;
+}
+
+/** At most one, because a page with several effects is slow and has no center. */
+export function parseEffect(markdown: string): Effect | undefined {
+  const raw = planField(markdown, 'effect');
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('plan "effect" must be one object, or null when there is none. Only one effect is possible');
+  const e = raw as Record<string, unknown>;
+  for (const field of ['where', 'looks', 'moves', 'still'] as const) if (!isString(e[field])) throw new Error(`plan "effect" missing ${field}`);
+  const text = (field: keyof Effect): string => (e[field] as string).trim();
+  return { where: text('where'), looks: text('looks'), moves: text('moves'), ...(isString(e.mouse) ? { mouse: text('mouse') } : {}), still: text('still') };
+}
+
+/** The pictures in the data block of a plan. */
+export function parseArtwork(markdown: string): Artwork[] {
+  const raw = planField(markdown, 'artwork') ?? [];
+  if (!Array.isArray(raw)) throw new Error('plan "artwork" must be a list');
+  if (raw.length > MAX_ARTWORK) throw new Error(`plan "artwork" has ${raw.length} pictures; at most ${MAX_ARTWORK} are possible`);
+  const items = raw.map((value: unknown): Artwork => {
+    const a = (value ?? {}) as Record<string, unknown>;
+    if (!isString(a.name) || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(a.name)) throw new Error(`invalid artwork name: ${String(a.name)} (small letters, digits and "-")`);
+    for (const field of ['shows', 'size', 'prompt'] as const) if (!isString(a[field])) throw new Error(`artwork ${a.name} missing ${field}`);
+    if (!/^\d{2,5}x\d{2,5}$/.test(a.size as string)) throw new Error(`artwork ${a.name} needs a size in pixels such as "1200x1400"`);
+    const file = isString(a.file) ? a.file.trim().replace(/\\/g, '/').replace(/^docs\/references\//, '') : undefined;
+    if (file && (path.isAbsolute(file) || file.split('/').includes('..'))) throw new Error(`artwork ${a.name}: file must be inside docs/references`);
+    return { name: a.name, shows: (a.shows as string).trim(), size: a.size as string, prompt: (a.prompt as string).trim(), ...(file ? { file } : {}) };
+  });
+  if (new Set(items.map((i) => i.name)).size < items.length) throw new Error('two pictures in "artwork" have the same name');
+  return items;
+}
+
+export const isPicture = (file: string): boolean => /\.(png|jpe?g|webp)$/i.test(file);
+/** With more pictures than this, the plan only has to speak about the ones it uses. */
+const MAX_NOTED_REFERENCES = 12;
+
+/** Reference pictures about which the plan does not say what to take from them. */
+export function missingReferenceNotes(plan: string, references: string[]): string[] {
+  const pictures = references.filter(isPicture);
+  if (pictures.length === 0) return [];
+  const section = /^##\s+References\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im.exec(plan.replace(/\r\n/g, '\n'))?.[1] ?? '';
+  if (pictures.length > MAX_NOTED_REFERENCES) return section.trim() ? [] : ['no "## References" section'];
+  return pictures.filter((p) => !section.toLowerCase().includes(path.posix.basename(p).toLowerCase()));
+}
+
+export const DIRECTION_IDS = ['A', 'B', 'C'] as const;
+
+/** The sections "## A: <name>" to "## C: <name>" of the notes about the three directions. */
+export function parseDirections(notes: string): Direction[] {
+  return DIRECTION_IDS.map((id) => {
+    const [, name, body] = new RegExp(`^#{2,3}\\s+(?:Direction\\s+)?${id}\\s*[:.\u2013\u2014-]\\s*(\\S[^\\n]*)\\n([\\s\\S]*?)(?=^#{1,3}\\s|(?![\\s\\S]))`, 'im').exec(`${notes.replace(/\r\n/g, '\n')}\n`) ?? [];
+    const idea = (body ?? '').trim().split(/\n\s*\n/)[0].replace(/\s+/g, ' ');
+    if (!name || !idea) throw new Error(`notes.md needs a section "## ${id}: <name>" with two or three sentences about the idea`);
+    return { id, name: name.replace(/[*`]/g, '').trim(), idea };
+  });
+}
+
 /** A plan says what to do. More code than this means the planner did the work of the builder. */
 export const MAX_PLAN_CODE_LINES = 15;
 const NOT_CODE = new Set(['json', 'text', 'mermaid']);
@@ -157,6 +249,16 @@ export function parseDecision(markdown: string): { decision: 'APPROVE' | 'ESCALA
   }
   return { decision };
 }
+
+/** The real format of a picture, from its first bytes. */
+export function imageExt(picture: string | Buffer): '.png' | '.jpg' | '.webp' | undefined {
+  const data = typeof picture === 'string' ? fs.readFileSync(picture) : picture;
+  if (data.subarray(1, 4).toString('latin1') === 'PNG') return '.png';
+  if (data[0] === 0xff && data[1] === 0xd8) return '.jpg';
+  if (data.subarray(8, 12).toString('latin1') === 'WEBP') return '.webp';
+  return undefined;
+}
+export const imageProblem = 'This file is not a PNG, JPG or WebP picture';
 
 function hasImageMagic(file: string, ext: string): boolean {
   const buf = fs.readFileSync(file);

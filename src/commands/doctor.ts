@@ -30,9 +30,11 @@ interface DoctorReport {
 
 const PLACEHOLDER_RE = /provider\/(fast|smart|vision)-model|your-|replace|placeholder/i;
 
+/** Chat mode needs no ids: the model of each chat does the work. */
 export function modelIdsConfigured(config: ProjectConfig): { ok: boolean; problems: string[] } {
   const problems: string[] = [];
   for (const [name, harness] of Object.entries(config.harnesses)) {
+    if (harness.mode !== 'cli') continue;
     for (const [alias, model] of Object.entries(harness.models)) {
       if (PLACEHOLDER_RE.test(model)) problems.push(`harnesses.${name}.models.${alias} is still the placeholder "${model}"`);
     }
@@ -119,7 +121,7 @@ export function runDoctor(cwd: string, harnesses: HarnessDetection[] = []): Doct
       add(`harness:${name}`, exists ? 'ok' : 'error', `command "${harness.command}" ${exists ? 'found' : `not found in PATH${help}`}`);
     }
     const modelCheck = modelIdsConfigured(config);
-    add('models', modelCheck.ok ? 'ok' : 'error', modelCheck.ok ? 'All harness model ids are set' : `${modelCheck.problems.join('; ')}. Run "npx ds-factory init --reconfigure"`);
+    add('models', modelCheck.ok ? 'ok' : 'error', modelCheck.ok ? (Object.values(config.harnesses).some((h) => h.mode === 'cli') ? 'All harness model ids are set' : 'Chat mode: the model that you select in each chat does the work') : `${modelCheck.problems.join('; ')}. Run "npx ds-factory init --reconfigure"`);
     for (const check of designChecks(config, harnesses)) add(check.name, check.status, check.detail);
 
     add('references', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'ok' : 'error', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'docs/references exists' : 'docs/references is missing (run "ds-factory init")');
@@ -151,7 +153,7 @@ export function runDoctor(cwd: string, harnesses: HarnessDetection[] = []): Doct
   return { ok: checks.every((c) => c.status !== 'error'), checks };
 }
 
-/** Only for roles that ds-factory runs itself: in chat mode the person's own chat decides. Missing data is not a problem. */
+/** In chat mode the person's own chat decides the model, so only the design tool is checked. Missing data is not a problem. */
 function designChecks(config: ProjectConfig, harnesses: HarnessDetection[]): DoctorCheck[] {
   const checks: DoctorCheck[] = [];
   const blind: string[] = [];
@@ -166,7 +168,7 @@ function designChecks(config: ProjectConfig, harnesses: HarnessDetection[]): Doc
   }
   const designer = resolveRole(config, 'designer');
   const harness = harnesses.find((h) => h.name === designer.harnessName);
-  const connected = designer.mode === 'cli' && harness ? designConnected(config.design.tool, harness.mcp) : undefined;
+  const connected = harness && !designer.sessionCommand ? designConnected(config.design.tool, harness.mcp) : undefined;
   if (harness && connected !== undefined) {
     const where = `in ${HARNESS_LABELS[harness.name]}`;
     checks.push(

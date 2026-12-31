@@ -158,6 +158,24 @@ export const PAGE = String.raw`<!doctype html>
   .screens img { display: block; width: 100%; border-radius: 6px; background: var(--paper); box-shadow: 0 0 0 1px rgb(20 24 40 / .08), 0 6px 18px -8px rgb(20 24 40 / .25); }
   .screens.more img { height: 100px; object-fit: contain; }
   figcaption { margin-top: 5px; color: var(--ink-soft); font-size: 12px; overflow-wrap: anywhere; }
+  .pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .pick button { display: grid; align-content: start; gap: 8px; padding: 6px 6px 9px; border: 1px solid var(--line); border-radius: 10px; background: none; font-weight: 500; line-height: 18px; text-align: left; overflow-wrap: anywhere; }
+  .pick button:hover { background: var(--field); }
+  .pick button[aria-pressed="true"] { border-color: var(--accent); background: var(--tint-blue); box-shadow: 0 0 0 1px var(--accent); }
+  .pick img { display: block; width: 100%; aspect-ratio: 1.6; border-radius: 6px; object-fit: cover; object-position: top; }
+  .pick span { padding: 0 3px; }
+  .big { margin: 0 0 12px; }
+  .big img { display: block; width: 100%; border-radius: 10px; box-shadow: 0 0 0 1px var(--line); }
+  .part .hint { margin: -6px 0 12px; }
+  .art { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: center; gap: 6px 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .art > img, .art > .hole { width: 72px; height: 72px; border-radius: 8px; background: var(--field); object-fit: cover; }
+  .art > .hole { display: grid; place-items: center; border: 1px dashed var(--edge); color: var(--ink-soft); }
+  .art b { font-weight: 500; }
+  .art .labels { margin-top: 6px; }
+  .art .do { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .art label.btn { position: relative; cursor: pointer; }
+  .art label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .critic { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; }
   .files { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .files button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 14px; border: 0; background: none; text-align: left; }
   .files button + button { border-top: 1px solid var(--line); }
@@ -227,6 +245,9 @@ export const PAGE = String.raw`<!doctype html>
   @media (max-width: 860px) {
     .bar { flex-wrap: wrap; padding-left: 16px; }
     .in { padding: 16px 16px 28px; }
+    .art { grid-template-columns: 56px minmax(0, 1fr); }
+    .art > img, .art > .hole { width: 56px; height: 56px; }
+    .art .do { grid-column: 2; justify-content: flex-start; }
     .foot-bar { padding: 12px 16px; }
     .foot-bar .btn { flex: 1 0 auto; }
   }
@@ -262,9 +283,9 @@ const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const STAGES = { intake: 'Reading the brief', plan: 'Planning', design: 'Designing', spec: 'Writing the spec', build: 'Building', gate: 'Running checks', review: 'In review', approve: 'Final approval', delivering: 'Delivering' };
 /** The columns of the board. A stopped job stays in the column where it stopped. */
 const COLUMNS = ['Plan', 'Design', 'Build', 'Done'];
-const COLUMN_OF = { intake: 'Plan', 'needs-info': 'Plan', plan: 'Plan', 'plan-review': 'Plan', design: 'Design', 'design-review': 'Design', done: 'Done', rejected: 'Done' };
+const COLUMN_OF = { intake: 'Plan', 'needs-info': 'Plan', plan: 'Plan', 'plan-review': 'Plan', design: 'Design', 'direction-review': 'Design', 'design-review': 'Design', done: 'Done', rejected: 'Done' };
 /** Who does each stage, and what they are called. */
-const AGENT_OF = { intake: 'intake', 'needs-info': 'intake', plan: 'planner', 'plan-review': 'planner', design: 'designer', 'design-review': 'designer', spec: 'spec-writer', build: 'builder', gate: 'builder', review: 'reviewer-code', approve: 'approver', delivering: 'approver', done: 'approver' };
+const AGENT_OF = { intake: 'intake', 'needs-info': 'intake', plan: 'planner', 'plan-review': 'planner', design: 'designer', 'direction-review': 'designer', 'design-review': 'designer', spec: 'spec-writer', build: 'builder', gate: 'builder', review: 'reviewer-code', approve: 'approver', delivering: 'approver', done: 'approver' };
 const EYE = '<path d="M1.8 8S4 3.9 8 3.9 14.2 8 14.2 8 12 12.1 8 12.1 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.7"/>';
 const AGENTS = {
   intake: ['Intake', 'in', 'Read the brief', '<path d="M2.4 9h3.2l1 1.9h2.8l1-1.9h3.2M2.4 9v3.6h11.2V9l-2-5.4H4.4z"/>'],
@@ -276,7 +297,7 @@ const AGENTS = {
   approver: ['Approver', 'ap', 'Made the final decision', '<path d="M8 2.2 3.2 4v3.8c0 3 2 5 4.8 6 2.8-1 4.8-3 4.8-6V4zM6 7.9l1.5 1.5 2.7-2.9"/>'],
 };
 /** Jobs that wait for the person, in the order in which they are listed. */
-const YOURS = ['design-review', 'plan-review', 'needs-info', 'needs-human'];
+const YOURS = ['design-review', 'direction-review', 'plan-review', 'needs-info', 'needs-human'];
 /** What the start of an error means for the person. */
 const VIOLATIONS = {
   'worktree-modified': 'An agent that is not the builder wrote code. It was removed and saved.',
@@ -290,11 +311,13 @@ const REASONS = {
   'approver-escalated': 'The approver agent wants your decision.',
   'max-rounds': 'The work did not pass its checks in the allowed number of rounds.',
   'plan-invalid': 'The plan is not valid.',
+  'token-limit': 'This design task reached its token limit.',
+  'usage-limit': 'The usage limit of your AI provider is reached. Wait or switch to another plan, then try again.',
   'worktree-create-failed': 'The working copy for this job could not be created.',
 };
 const DOCS = {
   'intake.md': ['Intake', 'What the agents understood from your brief'], 'plan.md': ['Plan', 'The tasks and when each one is done'], 'spec.md': ['Spec', 'What the builder has to build'], 'build.md': ['Build notes', 'What was changed in the code'], 'decision.md': ['Decision', 'The final check before delivery'],
-  'gate.md': ['checks', 'Results of the automatic checks'], 'review-code.md': ['code review', 'What the code reviewer found'], 'review-design.md': ['design review', 'What the design reviewer found'],
+  'gate.md': ['checks', 'Results of the automatic checks'], 'review-code.md': ['code review', 'What the code reviewer found'], 'review-design.md': ['design review', 'What the design reviewer found'], 'critique.md': ['critic', 'What the critic found in the design'],
 };
 const HISTORY = 5;
 
@@ -304,6 +327,7 @@ const count = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const icon = (d, css) => '<svg class="i ' + (css || '') + '" viewBox="0 0 16 16" aria-hidden="true">' + d + '</svg>';
 const ICONS = {
   check: '<path d="m3.4 8.6 3 3 6.2-7"/>',
+  picture: '<rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><path d="m2.6 11.4 3.2-3.2 2.4 2.4 1.8-1.8 3.4 3.2M10.6 6h.01"/>',
   play: '<path d="M5 3.5v9l7-4.5z"/>',
   close: '<path d="m4 4 8 8M12 4l-8 8"/>',
   back: '<path d="M9.5 3.5 5 8l4.5 4.5"/>',
@@ -314,6 +338,7 @@ const ICONS = {
 
 let jobs = [], running = false, runningJob = null, allDone = false, view = localStorage.getItem('ds-factory-view');
 if (!['board', 'list', 'finished'].includes(view)) view = 'board';
+let picked = 'A'; // the direction that is shown large
 let selected = null, detail = null, detailKey = '', activeFile = null, writing = false;
 const drafts = new Map(); // text that was typed but not sent, per job
 
@@ -358,17 +383,20 @@ const chip = (text, tone) => '<span class="label" style="--tint:var(--tint-' + t
 const agent = (role) => { const a = AGENTS[role]; return a ? '<span class="agent" style="--who:var(--agent-' + a[1] + ')" title="' + a[0] + '" role="img" aria-label="' + a[0] + '">' + icon(a[3]) + '</span>' : ''; };
 const YOU = '<span class="agent" style="--who:var(--agent-you)" aria-hidden="true">' + icon('<circle cx="8" cy="5.4" r="2.4"/><path d="M3.4 13c.5-2.6 2.3-3.9 4.6-3.9s4.1 1.3 4.6 3.9"/>') + '</span>';
 /** Who worked on it last, or who has it now. */
-const roleOf = (job) => (isYours(job) || isFinished(job)) && job.lastRole || AGENT_OF[stageOf(job)] || 'builder';
+const nowOf = (job) => job.checking ? 'reviewer-design' : AGENT_OF[stageOf(job)] || 'builder';
+const roleOf = (job) => /^(direction|design)-review$/.test(job.stage) ? 'designer' : (isYours(job) || isFinished(job)) && job.lastRole || nowOf(job);
+const workingOn = (job) => job.checking ? 'Checking the design' : STAGES[job.stage];
 
 /** Says what is really happening: a job in the stage "plan" is only being planned while a run works on it. */
 function status(job) {
   if (job.stage === 'needs-human') return ['Stopped', 'red'];
   if (job.stage === 'plan-review') return ['Review plan', 'amber'];
+  if (job.stage === 'direction-review') return ['Pick a direction', 'amber'];
   if (job.stage === 'design-review') return ['Review design', 'amber'];
   if (job.stage === 'needs-info') return ['Question', 'amber'];
   if (job.stage === 'done') return ['Delivered', 'green'];
   if (job.stage === 'rejected') return ['Rejected', 'grey'];
-  if (isRunning(job)) return [STAGES[job.stage], 'blue'];
+  if (isRunning(job)) return [workingOn(job), 'blue'];
   return running ? ['Waiting', 'grey'] : job.runProblem ? ['Run failed', 'red'] : ['Ready to run', 'grey'];
 }
 const COLOR = { amber: 'amber', red: 'red', green: 'green', blue: 'accent', grey: 'edge' };
@@ -432,7 +460,7 @@ function quickButton(job) {
   return isReady(job) ? button('run', icon(ICONS.play) + 'Run') : '';
 }
 
-const card = (job) => '<article class="card"' + attributes(job) + '>' + (job.stage === 'design-review' && job.cover ? '<img src="' + esc(job.cover) + '" alt="">' : '') + title(job) + labels(job) +
+const card = (job) => '<article class="card"' + attributes(job) + '>' + (/^(direction|design)-review$/.test(job.stage) && job.cover ? '<img src="' + esc(job.cover) + '" alt="">' : '') + title(job) + labels(job) +
   '<div class="foot">' + agent(roleOf(job)) + say(job) + (quickButton(job) || '<span class="quiet">' + when(job) + '</span>') + '</div></article>';
 
 const row = (job) => '<article class="row"' + attributes(job) + '><div class="job">' + title(job) + labels(job) + '</div><div class="foot">' + agent(roleOf(job)) + say(job) + '</div>' + (quickButton(job) || '<span class="quiet">' + when(job) + '</span>') + '</article>';
@@ -480,8 +508,8 @@ function renderLive() {
   $('live').disabled = !job;
   $('live').title = job ? 'Open ' + job.title : '';
   $('live-agent').hidden = !job;
-  $('live-agent').innerHTML = job ? agent(AGENT_OF[job.stage]) : '';
-  $('status').innerHTML = job ? AGENTS[AGENT_OF[job.stage]][0] + '<span class="wide"> is working</span> <span class="quiet">' + since(job.updatedAt) + '</span>' : running ? 'A run is starting' : 'Nothing to do right now';
+  $('live-agent').innerHTML = job ? agent(nowOf(job)) : '';
+  $('status').innerHTML = job ? AGENTS[nowOf(job)][0] + '<span class="wide"> is working</span> <span class="quiet">' + since(job.updatedAt) + '</span>' : running ? 'A run is starting' : 'Nothing to do right now';
   $('needs').hidden = !waiting;
   $('needs').title = 'Show these jobs first';
   $('needs').innerHTML = '<span class="many">' + waiting + '</span><span>' + (waiting === 1 ? '<span class="wide">job </span>needs you' : '<span class="wide">jobs </span>need you') + '</span>';
@@ -508,7 +536,7 @@ async function poll() {
 // --- One job, in a panel over the jobs ----------------------------------------
 
 async function openJob(id) {
-  if (id !== selected) { detail = null; detailKey = ''; activeFile = null; writing = drafts.has(id); $('sheet').innerHTML = ''; }
+  if (id !== selected) { detail = null; detailKey = ''; activeFile = null; picked = 'A'; writing = drafts.has(id); $('sheet').innerHTML = ''; }
   selected = id;
   if (!$('sheet').open) $('sheet').showModal();
   if (location.hash.slice(1) !== encodeURIComponent(id)) location.hash = encodeURIComponent(id); // so that Back closes the job
@@ -547,7 +575,7 @@ const fold = (heading, body) => '<details class="fold"><summary>' + heading + '<
 const isPhone = (shot) => /mobile|phone|small/i.test(shot.rel.split('/').pop());
 const shotName = (shot) => shot.rel.split('/').pop().replace(/\.\w+$/, '').replace(/^\d+-/, '').replace(/^./, (c) => c.toUpperCase());
 const figure = (shot, caption) => '<figure><a href="' + esc(shot.url) + '" target="_blank" rel="noopener" title="Open in a new tab"><img src="' + esc(shot.url) + '" alt="' + esc(shot.label) + '"></a><figcaption>' + esc(caption) + '</figcaption></figure>';
-const currentShots = (job) => job.stage === 'design-review' ? detail.previews.filter((p) => p.task === 'T' + (job.taskIndex + 1)).sort((a, b) => isPhone(a) - isPhone(b)) : [];
+const currentShots = (job) => job.stage === 'direction-review' ? detail.previews.filter((p) => p.task === 'directions') : job.stage === 'design-review' ? detail.previews.filter((p) => p.task === 'T' + (job.taskIndex + 1)).sort((a, b) => isPhone(a) - isPhone(b)) : [];
 const cli = (job, verb, text) => command('npx ds-factory ' + verb + ' ' + shortId(job) + (text ? ' -m "' + text + '"' : ''));
 const goal = (text) => '<p class="goal"><span class="quiet">Done when</span>' + esc(text) + '</p>';
 
@@ -555,14 +583,47 @@ const tasksView = (tasks) => tasks.map((t, i) => '<div class="task"><h4>' + (i +
 /** The plan as a list that a person can read, instead of the file with its JSON block. */
 const planView = () => (detail.summary.length ? '<ul class="points">' + detail.summary.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul>' : '') + tasksView(detail.tasks);
 
+/** Where the icons come from, and the one moving effect, because the person approves both with the plan. */
+function lookView(job) {
+  const { icons, effect } = detail.look;
+  if (!icons && !effect) return '';
+  const line = (name, text) => text ? '<p class="goal"><span class="quiet">' + name + '</span>' + esc(text) + '</p>' : '';
+  return (icons ? part('Icons', '<p>' + esc(icons) + '</p>') : '') +
+    (effect ? part('Moving effect', '<p class="quiet hint">The builder makes this in code. The design shows only the still version.</p><div class="task"><h4>' + esc(effect.where) + '</h4><p>' + esc(effect.looks) + '</p>' + line('Moves', effect.moves) + line('Mouse', effect.mouse) + line('Still', effect.still) + '</div>') : '');
+}
+
+const directionShot = (id) => detail.previews.find((p) => p.task === 'directions' && p.rel.split('/').pop().startsWith(id + '.'));
+/** Three small pictures to compare, and the chosen one large. */
+function directionsView() {
+  const list = detail.directions, now = list.find((d) => d.id === picked) || list[0], shot = now && directionShot(now.id);
+  if (!now) return part('Three directions', '<p>The notes of the designer could not be read. Request changes to get new directions.</p>');
+  return part('Three directions', '<p class="quiet hint">Rough layouts of the first screen. Only the one that you pick is finished.</p><div class="pick" role="group" aria-label="Directions">' +
+    list.map((d) => { const s = directionShot(d.id); return '<button type="button" data-pick="' + esc(d.id) + '" aria-pressed="' + (d === now) + '">' + (s ? '<img src="' + esc(s.url) + '" alt="">' : '') + '<span>' + esc(d.id) + ': ' + esc(d.name) + '</span></button>'; }).join('') + '</div><p style="margin-bottom:12px">' + esc(now.idea) + '</p>' +
+    (shot ? '<figure class="big"><a href="' + esc(shot.url) + '" target="_blank" rel="noopener" title="Open in a new tab"><img src="' + esc(shot.url) + '" alt="Direction ' + esc(now.id) + '"></a></figure>' : ''));
+}
+
+const ART_BY = { you: ['Yours', 'green'], agent: ['Generated', 'sky'], reference: ['From your references', 'grey'] };
+/** The pictures that the plan asks for. A design tool cannot draw them, so the person can add them here. */
+function artworkView(job) {
+  if (!detail.artwork.length || !(/-review$/.test(job.stage) || stageOf(job) === 'design' && job.id !== runningJob)) return '';
+  const missing = detail.artwork.some((a) => !a.url);
+  return part('Pictures', (missing ? '<p class="quiet hint">Add your own for the best result. If one is missing, the designer generates it when it has an image tool. Otherwise it leaves a marked placeholder.</p>' : '') +
+    detail.artwork.map((a) => '<div class="art">' + (a.url ? '<img src="' + esc(a.url) + '" alt="' + esc(a.shows) + '">' : '<span class="hole">' + icon(ICONS.picture) + '</span>') +
+      '<div><b>' + esc(a.shows) + '</b><div class="labels">' + chip(...(a.url ? ART_BY[a.by] : ['Missing', 'amber'])) + '<span class="quiet">' + esc(a.size.replace('x', ' × ')) + '</span></div></div>' +
+      '<div class="do">' + (a.url ? '' : '<button type="button" class="btn small bare" data-copy="' + esc(a.prompt) + '" data-said="The description is copied. Paste it into an image generator." title="Copy a description for an image generator">Copy prompt</button>') +
+      '<label class="btn small">' + (a.url ? 'Replace' : 'Add picture') + '<input class="unseen" type="file" accept="image/png,image/jpeg,image/webp" data-art="' + esc(a.name) + '" aria-label="' + (a.url ? 'Replace' : 'Add') + ' picture: ' + esc(a.shows) + '"></label></div></div>').join(''));
+}
+
 /** What the decision is about. */
 function workOf(job) {
-  if (job.stage === 'plan-review') return part('Plan', (typeOf(job) === 'develop' ? '<p class="quiet" style="margin-bottom:10px">This job has no design step: after you approve, the agents build it.</p>' : '') + planView());
+  if (job.stage === 'direction-review') return directionsView();
+  if (job.stage === 'plan-review') return part('Plan', (typeOf(job) === 'develop' ? '<p class="quiet" style="margin-bottom:10px">This job has no design step: after you approve, the agents build it.</p>' : '') + planView()) + lookView(job);
   if (job.stage === 'design-review') {
     const task = detail.tasks[job.taskIndex], shots = currentShots(job);
     const mixed = shots.length === 2 && !isPhone(shots[0]) && isPhone(shots[1]);
     return part('Design ' + (job.taskIndex + 1) + ' of ' + detail.tasks.length + (task ? ': ' + esc(task.title) : ''),
-      (shots.length ? '<div class="screens' + (mixed ? ' mixed' : '') + '">' + shots.map((p) => figure(p, shotName(p))).join('') + '</div>' : '<p>This design has no screens.</p>') + (task ? goal(task.done_when) : ''));
+      (shots.length ? '<div class="screens' + (mixed ? ' mixed' : '') + '">' + shots.map((p) => figure(p, shotName(p))).join('') + '</div>' : '<p>This design has no screens.</p>') + (task ? goal(task.done_when) : '') +
+      (detail.critic ? '<div class="critic">' + agent('reviewer-design') + '<p>The critic ' + esc(detail.critic) + '.</p></div>' : ''));
   }
   if (job.stage === 'needs-info') return part('The agents ask', '<p>' + esc(job.question) + '</p><p class="quiet">Answer in your terminal:</p>' + cli(job, 'reply', 'your answer'));
   if (job.stage === 'needs-human') {
@@ -579,6 +640,10 @@ const canFeedback = (job) => job.stage === 'needs-human' && Boolean(typeOf(job) 
 
 /** The decisions, in the footer together with the text box. */
 function actionsOf(job) {
+  if (job.stage === 'direction-review' && detail.directions.length) {
+    return button(running ? 'approve' : 'approve-run', icon(ICONS.check) + 'Pick ' + picked + (running ? '' : ' and run'), 'go') + (running ? '' : button('approve', 'Pick ' + picked + ' only')) + button('write', 'Ask for others', 'apart');
+  }
+  if (job.stage === 'direction-review') return button('write', 'Request changes', 'go');
   if (job.stage === 'plan-review' || job.stage === 'design-review') {
     return button(running ? 'approve' : 'approve-run', icon(ICONS.check) + (running ? 'Approve' : 'Approve and run'), 'go') + (running ? '' : button('approve', 'Approve only')) + button('write', 'Request changes', 'apart');
   }
@@ -589,17 +654,23 @@ function actionsOf(job) {
   return isReady(job) && !running ? button('run', icon(ICONS.play) + 'Run', 'go') : '';
 }
 
+/** The critic writes one file for each check of a design: "design/T1/critique-2.md". */
+const critique = (file) => /^design\/T(\d+)\/critique-(\d+)\.md$/.exec(file);
+const docKey = (file) => critique(file) ? 'critique.md' : file.split('/').pop();
+
 function docName(file) {
+  const c = critique(file);
+  if (c) return 'Design ' + c[1] + ' critic' + (c[2] > 1 ? ' ' + c[2] : '');
   const [dir, name] = file.includes('/') ? file.split('/') : ['', file];
   const doc = DOCS[name]?.[0] || name;
   return dir ? dir.replace('round-', 'Round ') + ' ' + doc : doc;
 }
 
-const WRITER = { 'intake.md': 'intake', 'plan.md': 'planner', 'spec.md': 'spec-writer', 'build.md': 'builder', 'decision.md': 'approver', 'review-code.md': 'reviewer-code', 'review-design.md': 'reviewer-design' };
+const WRITER = { 'intake.md': 'intake', 'plan.md': 'planner', 'spec.md': 'spec-writer', 'build.md': 'builder', 'decision.md': 'approver', 'review-code.md': 'reviewer-code', 'review-design.md': 'reviewer-design', 'critique.md': 'reviewer-design' };
 
 /** Which file this is, who wrote it, and the way to the other files. */
 function fileHead(job) {
-  const role = WRITER[activeFile.split('/').pop()], run = activeFile.includes('/') ? null : job.metrics.findLast((m) => m.role === role);
+  const role = WRITER[docKey(activeFile)], run = activeFile.includes('/') ? null : job.metrics.findLast((m) => m.role === role);
   const at = run && Date.parse(run.startedAt) + run.seconds * 1000;
   return (detail.files.length > 1 ? '<nav class="pages" aria-label="Files">' + detail.files.map((f) => '<button type="button" data-file="' + esc(f) + '"' + (f === activeFile ? ' aria-current="true"' : '') + '>' + esc(docName(f)) + '</button>').join('') + '</nav>' : '') +
     '<h2 class="doc-title' + (detail.files.length > 1 ? ' unseen' : '') + '" id="sheet-title">' + esc(docName(activeFile)) + '</h2><div class="by">' + (role ? agent(role) + '<span>' + AGENTS[role][0] + (at ? ', ' + ago(new Date(at).toISOString()) : '') + '</span>' : '<span>Checked by ds-factory</span>') + '<span id="verdict"></span></div>';
@@ -608,8 +679,8 @@ function fileHead(job) {
 function filesOf(job) {
   const shown = currentShots(job).map((p) => p.rel), others = detail.previews.filter((p) => !shown.includes(p.rel));
   if (!detail.files.length && !others.length) return '';
-  return part('Files', (detail.files.length ? '<div class="files">' + detail.files.map((f) => '<button type="button" data-file="' + esc(f) + '">' + icon(ICONS.file) + '<b>' + esc(docName(f)) + '</b><span>' + (DOCS[f.split('/').pop()]?.[1] || '') + '</span>' + icon(ICONS.next) + '</button>').join('') + '</div>' : '') +
-    (others.length ? '<div class="screens more">' + others.map((p) => figure(p, p.task.replace('round-', 'Round ').replace(/^T(\d+)$/, 'Design $1') + ', ' + shotName(p))).join('') + '</div>' : ''));
+  return part('Files', (detail.files.length ? '<div class="files">' + detail.files.map((f) => '<button type="button" data-file="' + esc(f) + '">' + icon(ICONS.file) + '<b>' + esc(docName(f)) + '</b><span>' + (DOCS[docKey(f)]?.[1] || '') + '</span>' + icon(ICONS.next) + '</button>').join('') + '</div>' : '') +
+    (others.length ? '<div class="screens more">' + others.map((p) => figure(p, p.task.replace('round-', 'Round ').replace(/^T(\d+)$/, 'Design $1').replace('directions', 'Direction') + (p.task === 'directions' ? ' ' : ', ') + shotName(p))).join('') + '</div>' : ''));
 }
 
 /** What the agents did and what the person told them, newest first. */
@@ -620,7 +691,7 @@ function activityOf(job, info) {
     const at = Date.parse(m.startedAt) + m.seconds * 1000;
     return { at: at || 0, html: entry(agent(m.role), a[0], at ? ago(new Date(at).toISOString()) : '', a[2], [minutes(m.seconds), money(m.costUsd)].filter(Boolean).join(', ')) };
   }).concat(detail.messages.map((m) => ({ at: Date.parse(m.at), html: entry(YOU, 'You', m.about + ', ' + ago(m.at), m.text) }))).sort((a, b) => b.at - a.at);
-  const now = isRunning(job) ? entry(agent(AGENT_OF[job.stage]), AGENTS[AGENT_OF[job.stage]][0], 'working now', STAGES[job.stage] + ', ' + since(info.updatedAt)) : '';
+  const now = isRunning(job) ? entry(agent(nowOf(info)), AGENTS[nowOf(info)][0], 'working now', workingOn(info) + ', ' + since(info.updatedAt)) : '';
   return part('Activity', now || events.length ? '<ul class="feed">' + now + events.map((e) => e.html).join('') + '</ul>' : '<p class="quiet">No agent has worked on this job yet.</p>');
 }
 
@@ -629,8 +700,8 @@ const field = (name, value) => value ? '<div><dt>' + name + '</dt><dd>' + value 
 function renderSheet() {
   const job = detail.job, info = jobs.find((j) => j.id === job.id) || { ...job, taskCount: detail.tasks.length };
   const actions = actionsOf(job), typed = $('message')?.value, top = document.querySelector('.in')?.scrollTop || 0;
-  const canWrite = job.stage === 'plan-review' || job.stage === 'design-review' || canFeedback(job);
-  const hint = canFeedback(job) ? 'Tell the builder what to fix' : 'Write what should change';
+  const canWrite = /-review$/.test(job.stage) || canFeedback(job);
+  const hint = job.stage === 'direction-review' ? 'Write what the new directions should do differently' : canFeedback(job) ? 'Tell the builder what to fix' : 'Write what should change';
   const send = running ? button('send', 'Send', 'go') : button('send-run', 'Send and run', 'go') + button('send', 'Send only');
   const problem = '<p class="problem" id="problem" role="alert"></p>';
   const pr = /^https:\/\//.test(job.prUrl || '') ? '<a href="' + esc(job.prUrl) + '" target="_blank" rel="noopener">Open pull request</a>' : '';
@@ -639,9 +710,9 @@ function renderSheet() {
   $('sheet').innerHTML = '<div class="bar">' + (activeFile ? '<button type="button" class="back" data-back>' + icon(ICONS.back) + '<span>' + esc(job.title) + '</span></button>' : '<span class="quiet">Job ' + esc(shortId(job)) + '</span>') +
     '<button type="button" class="tool" data-close aria-label="Close" title="Close">' + icon(ICONS.close) + '</button></div>' +
     '<div class="in">' + (activeFile ? fileHead(job) + '<div class="page" id="viewer"></div></div>' : '<h2 id="sheet-title">' + esc(job.title) + '</h2><div class="body"><dl class="fields">' +
-    field('Status', say(info, true) + '<span class="quiet">' + esc(statusDetail(info)) + '</span>') + field(/review$/.test(job.stage) ? 'Made by' : isFinished(job) ? 'Last agent' : 'Agent', agent(roleOf(info)) + role[0]) + field('Labels', labelsOf(info, true)) +
+    field('Status', say(info, true) + '<span class="quiet">' + esc(statusDetail(info)) + '</span>') + field(/-review$/.test(job.stage) ? 'Made by' : isFinished(job) ? 'Last agent' : 'Agent', agent(roleOf(info)) + role[0]) + field('Labels', labelsOf(info, true)) +
     field('Used so far', info.seconds ? [minutes(info.seconds), money(info.costUsd)].filter(Boolean).join(', ') : '') + field('Issue', job.issue ? esc(job.issue) : '') + field('Delivery', pr) + '</dl>' + (job.stage === 'plan-review' ? '<div class="type"><span class="quiet">' + esc(type) + '</span>' + button('type', 'Make it a ' + otherType(job) + ' job', 'small') + '</div>' : '') +
-    '<div class="work">' + workOf(job) + '</div><div class="more-info">' + filesOf(job) + activityOf(job, info) + '</div></div></div>') +
+    '<div class="work">' + workOf(job) + artworkView(job) + '</div><div class="more-info">' + filesOf(job) + activityOf(job, info) + '</div></div></div>') +
     (!activeFile && (canWrite || actions) ? '<div class="foot-bar">' + problem + (canWrite ? '<textarea id="message" aria-label="' + hint + '" placeholder="' + hint + '"></textarea><div class="send">' + send + button('cancel', 'Cancel', 'bare apart') + '</div>' : '') + (actions ? '<div class="choices">' + actions + '</div>' : '') + '</div>' : '');
   document.querySelector('.in').scrollTop = top;
   if ($('message')) $('message').value = typed ?? drafts.get(job.id) ?? '';
@@ -776,7 +847,7 @@ async function act(name) {
     const now = await api('/api/jobs/' + encodeURIComponent(id));
     if (stepOf(now.job) !== step) { if (shown()) await loadDetail(); return; }
     const verb = name === 'approve-run' ? 'approve' : name === 'type' ? 'request-changes' : name.startsWith('send') ? canFeedback(now.job) ? 'feedback' : 'request-changes' : name;
-    const body = { ...(name.endsWith('-run') ? { run: true } : {}), ...(name === 'type' ? { message: text, type: otherType(now.job) } : name.startsWith('send') ? { message: text } : {}) };
+    const body = { ...(name.endsWith('-run') ? { run: true } : {}), ...(name.startsWith('approve') && now.job.stage === 'direction-review' ? { pick: picked } : name === 'type' ? { message: text, type: otherType(now.job) } : name.startsWith('send') ? { message: text } : {}) };
     const res = await post(id, verb, body);
     drafts.delete(id);
     if (shown()) closeJob();
@@ -787,6 +858,22 @@ async function act(name) {
     else toast(heading + ': ' + err.message, true);
   } finally {
     if (shown()) { lock(false); if ($('message')) showWriting(writing); }
+  }
+}
+
+/** A picture for the design. The text that the person typed stays. */
+async function addPicture(input) {
+  const id = selected, file = input.files[0];
+  if (!file) return;
+  input.disabled = true;
+  try {
+    toast((await api('/api/jobs/' + encodeURIComponent(id) + '/artwork/' + input.dataset.art, { method: 'POST', body: file })).message);
+    const data = await api('/api/jobs/' + encodeURIComponent(id));
+    if (selected === id) { detail = data; detailKey = ''; await renderSheet(); }
+  } catch (err) {
+    toast(err.message, true);
+    input.disabled = false;
+    input.value = '';
   }
 }
 
@@ -815,16 +902,18 @@ document.addEventListener('input', (e) => {
   $('problem').textContent = '';
   showWriting(writing || Boolean(e.target.value.trim()));
 });
+document.addEventListener('change', (e) => { if (e.target.dataset.art) addPicture(e.target); });
 document.addEventListener('click', (e) => {
   const hit = (name) => e.target.closest('[data-' + name + ']');
   if (hit('do')) quick(hit('do'));
   else if (hit('job')) openJob(hit('job').dataset.job);
   else if (e.target.closest('#live')) { if (runningJob) openJob(runningJob); }
   else if (e.target.closest('#needs')) { view = 'list'; localStorage.setItem('ds-factory-view', view); render(); $('main').scrollTop = 0; }
+  else if (hit('pick')) { picked = hit('pick').dataset.pick; renderSheet(); $('sheet').querySelector('[data-pick="' + picked + '"]').focus({ preventScroll: true }); }
   else if (hit('act')) act(hit('act').dataset.act);
   else if (hit('view')) { view = hit('view').dataset.view; localStorage.setItem('ds-factory-view', view); render(); }
   else if (hit('more')) { allDone = true; render(); }
-  else if (hit('copy')) navigator.clipboard.writeText(hit('copy').dataset.copy).then(() => toast('Copied: ' + hit('copy').dataset.copy), () => toast('Your browser blocked copying. Select the command instead.', true));
+  else if (hit('copy')) navigator.clipboard.writeText(hit('copy').dataset.copy).then(() => toast(hit('copy').dataset.said || 'Copied: ' + hit('copy').dataset.copy), () => toast('Your browser blocked copying.', true));
   else if (hit('file')) { if (!activeFile) listTop = document.querySelector('.in').scrollTop; activeFile = hit('file').dataset.file; renderSheet(); document.querySelector('.in').scrollTop = 0; ($('sheet').querySelector('.pages [aria-current]') || $('sheet').querySelector('.back')).focus(); }
   else if (hit('back')) {
     const file = activeFile;

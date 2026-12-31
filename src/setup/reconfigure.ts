@@ -2,7 +2,7 @@ import YAML from 'yaml';
 import { CONFIG_REL, validateConfig } from '../core/config.js';
 import type { ProjectConfig, Role } from '../core/types.js';
 import { HARNESS_COMMANDS } from './detect.js';
-import { CLAUDE_UNATTENDED_ARGS, STANDARD_ROLE_ALIASES } from './render.js';
+import { CLAUDE_UNATTENDED_ARGS, PLACEHOLDER_MODELS, STANDARD_ROLE_ALIASES } from './render.js';
 import type { HarnessName, SetupAnswers } from './types.js';
 
 const KNOWN = Object.keys(HARNESS_COMMANDS) as HarnessName[];
@@ -17,7 +17,7 @@ export function answersFromConfig(config: ProjectConfig): SetupAnswers {
   return {
     harnesses: KNOWN.filter((n) => config.harnesses[n]).map((n) => {
       const { models } = config.harnesses[n];
-      const smart = models.smart ?? Object.values(models)[0];
+      const smart = models.smart ?? Object.values(models)[0] ?? PLACEHOLDER_MODELS.smart;
       return { name: n, models: { fast: models.fast ?? smart, smart, vision: models.vision ?? smart } };
     }),
     defaultHarness: name,

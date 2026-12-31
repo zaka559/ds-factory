@@ -149,26 +149,29 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
       if (flags.mode) return;
       ui.note(
         [
-          'ds-factory runs them: each role uses the model you choose next. Agents work without asking for each permission,',
-          'act as your user account on this computer, and may use paid models.',
-          '',
           'You run them in your chat: ds-factory opens a new chat window for each role, and you see every step.',
           'The model selected in that chat does the work.',
+          '',
+          'ds-factory runs them: each role uses the model you choose next. Agents work without asking for each permission,',
+          'act as your user account on this computer, and may use paid models.',
         ].join('\n'),
         'Who runs the agents',
       );
       draft.mode = await ui.select({
         message: '2/6 Who runs the agents?',
         choices: [
-          { value: 'cli', label: 'ds-factory runs them', hint: 'recommended' },
-          { value: 'session', label: 'You run them in your chat' },
+          { value: 'session', label: 'You run them in your chat', hint: 'recommended' },
+          { value: 'cli', label: 'ds-factory runs them' },
         ],
         initial: draft.mode,
       });
     },
 
     async models(flags) {
-      if (draft.mode === 'session') ui.note('In chat mode this choice is advice only. Select the model in your chat yourself.', 'Models');
+      if (draft.mode === 'session') {
+        ui.note('Nothing to choose here: the model that you select in each chat does the work. For the designer, select one that can see images.', '3/6 Models');
+        return;
+      }
       for (const harness of draft.harnesses) {
         await askModels(ui, detected(harness.name), harness, harness.name === draft.defaultHarness ? flags : {});
       }

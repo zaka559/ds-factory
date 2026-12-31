@@ -266,6 +266,8 @@ test('rules: OpenCode refuses edits outside the files of the role, and the rule 
     const allow = planner.indexOf(`{ action: edit, resource: "*jobs/${id}/plan.md", effect: allow }`);
     assert.ok(deny > 0 && allow > deny, planner);
     assert.match(seen.get('designer') ?? '', new RegExp(`\\*jobs/${id}/design/T1/previews/\\*"`));
+    assert.match(seen.get('designer') ?? '', /^steps: 20$/m);
+    assert.doesNotMatch(planner, /^steps:/m);
     assert.match(seen.get('reviewer-code') ?? '', /round-1\/review-code\.md/);
     assert.equal(gitOk(repo, ['ls-files', '.opencode']), '');
     assert.equal(fs.existsSync(path.join(repo, '.opencode')), false);

@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentRequest, AgentResult, AgentUsage, Job, PlanTask, Role } from './types.js';
+import type { AgentRequest, AgentResult, AgentUsage, Job, PlanTask, Role, RunReport } from './types.js';
 import { resolveRole } from './config.js';
-import { buildPrompt } from '../prompts.js';
+import { buildPrompt, usesPenpot } from '../prompts.js';
+import { artworkFile, artworkOf, lookOf } from './artwork.js';
+import { detectIconSet, isKnownSet, loadIcons } from './icons.js';
+import { startPictureServer, type PictureServer } from './pictureServer.js';
 import { projectNotes } from './projectNotes.js';
 import { prepareRoleSkills, packageRoot, detectReact } from './skills.js';
 import { hashDirectory, sha256File } from './hash.js';
@@ -11,7 +14,8 @@ import { restoreWorktree, sameTree, treeState, type TreeState } from './git.js';
 import { jobDir as resolveJobDir, saveJob } from './jobs.js';
 import { lockRole, removeLeftoverLocks, type RoleLock } from './roleLock.js';
 import { CONFIG_REL, JOBS_REL, REFERENCES_REL, RULES_REL, WORKTREES_REL } from './config.js';
-import { AgentTimeoutError, runAgent as defaultRunAgent } from '../adapters/index.js';
+import { AgentLimitError, AgentProcessError, AgentTimeoutError, runAgent as defaultRunAgent } from '../adapters/index.js';
+import { placePreviews, readProgress, saveProgress } from './progress.js';
 import { writeHandoff } from '../commands/handoff.js';
 
 export interface RoleSpec {
@@ -27,6 +31,8 @@ export interface RoleSpec {
   refused?: string;
   /** Only the output file was invalid. With a session to resume, the agent corrects the file instead of starting over. */
   fix?: boolean;
+  /** Findings of the critic that the designer has to correct. */
+  critique?: string;
   previousReview?: { head: string; file: string };
 }
 
@@ -42,8 +48,12 @@ interface GuardOutcome {
   usage?: AgentUsage;
   durationMs: number;
   error?: string;
-  /** Another attempt would open a second chat while the first may still be working. */
+  /** Another attempt is useless now, or would open a second chat while the first may still be working. */
   final?: boolean;
+  /** The provider's usage limit is reached. */
+  limited?: boolean;
+  /** The conversation reached its step limit before the task was finished. The next one goes on from the progress note. */
+  unfinished?: boolean;
 }
 
 interface GuardedBatch {
@@ -101,6 +111,12 @@ function isResumed(job: Job, spec: RoleSpec): boolean {
   return Boolean(spec.sessionId) && resolveRole(job.config, spec.role).mode === 'cli';
 }
 
+/**
+ * Steps in one conversation of the designer. Every step sends the whole conversation again, so one long conversation
+ * costs far more than a few short ones. The design itself stays in the design tool.
+ */
+export const DESIGN_STEPS = 20;
+
 function agentTimeoutMs(): number {
   const raw = Number(process.env.DS_FACTORY_AGENT_TIMEOUT_MS ?? '');
   return Number.isFinite(raw) && raw > 0 ? raw : 30 * 60_000;
@@ -138,6 +154,7 @@ export async function runAgentSpecs(
     if (spec.outputHint && !REVISES_OUTPUT.includes(spec.role) && !correcting) fs.rmSync(spec.outputHint, { force: true });
   }
   const beforeArtifacts = snapshotArtifacts(jobDir);
+  const outputHash = (spec: RoleSpec): string => (spec.outputHint && fs.existsSync(spec.outputHint) ? sha256File(spec.outputHint) : '');
   // Only intake runs before the worktree exists. Every other role must have one.
   const workdir = !fs.existsSync(worktree) && specs.every((s) => s.role === 'intake') ? repoRoot : worktree;
   const notes: string[] = [];
@@ -169,8 +186,26 @@ export async function runAgentSpecs(
   const launches = specs.map(async (spec): Promise<GuardOutcome> => {
     const started = Date.now();
     const outcome: GuardOutcome = { spec, ok: false, durationMs: 0 };
+    const designTask = spec.role === 'designer' ? spec.task?.id : undefined;
+    const outputBefore = outputHash(spec);
+    let pictures: PictureServer | undefined;
     try {
-      const skills = prepareRoleSkills(spec.role, jobDir, { react: spec.role === 'builder' && react, root: packageRoot() });
+      // The critic looks at pictures of a design, not at code, so it needs the design rules and not those for code.
+      const critic = spec.role === 'reviewer-design' && spec.task !== undefined;
+      const skills = prepareRoleSkills(critic ? 'designer' : spec.role, jobDir, { react: spec.role === 'builder' && react, root: packageRoot() }).filter((s) => !critic || s.name === 'frontend-design');
+      const artwork = artworkOf(repoRoot, jobDir);
+      const look = lookOf(jobDir);
+      const projectIcons = detectIconSet(worktree, job.config.project.root);
+      const icons = look.icons ?? projectIcons ?? 'lucide';
+      if (designTask && (artwork.length > 0 || isKnownSet(icons)) && usesPenpot(job, spec.task!)) {
+        pictures = await startPictureServer(
+          (name) => {
+            const item = artwork.find((a) => a.name === name);
+            return item && artworkFile(repoRoot, jobDir, item); // looked up again, because the designer may make it during the run
+          },
+          isKnownSet(icons) ? (names) => loadIcons(icons, names) : undefined,
+        );
+      }
       const prompt = buildPrompt({
         role: spec.role,
         repoRoot,
@@ -190,6 +225,13 @@ export async function runAgentSpecs(
         resumed: isResumed(job, spec),
         notes: where,
         previousReview: spec.previousReview,
+        artwork,
+        icons,
+        ...(projectIcons ? { projectIcons } : {}),
+        ...(look.effect ? { effect: look.effect } : {}),
+        ...(pictures ? { pictureUrl: pictures.url } : {}),
+        ...(spec.critique ? { critique: spec.critique } : {}),
+        ...(designTask ? { progress: readProgress(jobDir, designTask) } : {}),
       });
       const resolved = resolveRole(job.config, spec.role);
       if (!fs.existsSync(workdir)) throw new Error(`Job worktree is missing: ${job.worktree}`);
@@ -203,10 +245,12 @@ export async function runAgentSpecs(
         allowed: spec.allowed,
         extraArgs: resolved.extraArgs,
         designTool: job.config.design.tool,
+        ...(designTask ? { maxSteps: DESIGN_STEPS } : {}),
       });
       if (lock) locks.push(lock);
       const req: AgentRequest = {
         role: spec.role,
+        ...(designTask ? { taskId: designTask } : {}),
         prompt,
         cwd: workdir,
         harness: resolved.harnessName,
@@ -226,10 +270,22 @@ export async function runAgentSpecs(
       outcome.text = result.text;
       outcome.sessionId = result.sessionId;
       outcome.usage = result.usage;
+      if (designTask) {
+        // The step with the summary may not be counted as one of the allowed steps.
+        outcome.unfinished = (result.report?.steps ?? 0) >= DESIGN_STEPS - 1 && outputHash(spec) === outputBefore;
+        if (result.report) saveProgress(jobDir, designTask, result.report, outcome.unfinished ? 'it reached its step limit.' : 'the agent said it was done.');
+        if (!outcome.unfinished) placePreviews(jobDir, designTask);
+      }
     } catch (err) {
       outcome.ok = false;
       outcome.error = (err as Error).message;
-      outcome.final = err instanceof AgentTimeoutError && resolveRole(job.config, spec.role).mode === 'session';
+      outcome.limited = err instanceof AgentLimitError;
+      outcome.final = outcome.limited || (err instanceof AgentTimeoutError && resolveRole(job.config, spec.role).mode === 'session');
+      const report: RunReport | undefined = err instanceof AgentProcessError || err instanceof AgentTimeoutError ? err.report : undefined;
+      if (report?.steps) outcome.usage = { tokens: report.tokens, costUsd: report.costUsd };
+      if (designTask && report) saveProgress(jobDir, designTask, report, outcome.error.split('\n')[0].slice(0, 300));
+    } finally {
+      await pictures?.close();
     }
     outcome.durationMs = Date.now() - started;
     return outcome;
