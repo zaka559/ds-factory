@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseOpencodeOutput, runOpencode } from '../src/adapters/opencode.js';
 import { parseClaudeOutput, runClaude } from '../src/adapters/claude.js';
 import { runAgent, AgentProcessError, AgentTimeoutError } from '../src/adapters/index.js';
+import { runShellLine, spawnCommand } from '../src/adapters/process.js';
 import { createTestEnv, FIXTURES_DIR } from './helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -35,6 +36,21 @@ test('adapter parsers: OpenCode JSON events and Claude JSON result', () => {
   assert.equal(cl.usage?.costUsd, 0.02);
   assert.throws(() => parseClaudeOutput('{"is_error":true,"result":"bad"}'), AgentProcessError);
   assert.equal(parseClaudeOutput('plain text').text, 'plain text');
+});
+
+test('programs: PWD names the folder they run in, not the folder of the calling shell', async () => {
+  const before = process.env.PWD;
+  process.env.PWD = path.dirname(here);
+  try {
+    const print = 'process.stdout.write(process.env.PWD)';
+    assert.equal((await spawnCommand(process.execPath, ['-e', print], { cwd: here })).stdout, here);
+    // POSIX shells set PWD themselves, Windows does not.
+    assert.equal((await spawnCommand('node', ['-e', print], { cwd: here, shell: true })).stdout, here);
+    assert.equal((await runShellLine(`node -e "${print}"`, here)).stdout, here);
+  } finally {
+    if (before === undefined) delete process.env.PWD;
+    else process.env.PWD = before;
+  }
 });
 
 function promptFor(role: string, jobDir: string, output: string): string {

@@ -42,7 +42,7 @@ export async function openChatWindow(req: AgentRequest, instructionFile: string,
   fs.writeFileSync(file, chatScript(req, instructionFile, customCommand, platform), { encoding: 'utf8', mode: 0o755 });
 
   // Claude Code refuses to start inside another Claude Code chat, which may be where "ds-factory run" was started.
-  const options = { cwd: req.cwd, env: agentEnv({ CLAUDECODE: undefined }), stdio: 'ignore' as const };
+  const options = { cwd: req.cwd, env: agentEnv(req.cwd, { CLAUDECODE: undefined }), stdio: 'ignore' as const };
   const child =
     platform === 'win32'
       ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"start "ds-factory" "${path.relative(req.cwd, file)}""`], { ...options, windowsVerbatimArguments: true })

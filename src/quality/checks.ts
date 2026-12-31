@@ -75,8 +75,8 @@ export async function startDevServer(
   let output = '';
   const child =
     process.platform === 'win32'
-      ? spawn(command, { cwd: worktree, env: agentEnv(), shell: true, windowsHide: true })
-      : spawn(command, { cwd: worktree, env: agentEnv(), shell: '/bin/sh', windowsHide: true, detached: true });
+      ? spawn(command, { cwd: worktree, env: agentEnv(worktree), shell: true, windowsHide: true })
+      : spawn(command, { cwd: worktree, env: agentEnv(worktree), shell: '/bin/sh', windowsHide: true, detached: true });
   child.stdout?.on('data', (d: Buffer | string) => {
     output += d.toString();
   });

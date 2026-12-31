@@ -21,9 +21,11 @@ interface ProcessResult {
 /**
  * Environment for agent CLIs and for project commands (which run agent-written code).
  * The CLI refuses human decisions when DS_FACTORY_AGENT is set.
+ * PWD must name `cwd`: a shell such as Git Bash sets it to its own folder, and OpenCode trusts it more than the real one,
+ * so agents worked in the main checkout instead of the worktree.
  */
-export function agentEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return { ...process.env, ...extra, DS_FACTORY_AGENT: '1' };
+export function agentEnv(cwd: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return { ...process.env, ...extra, PWD: cwd, DS_FACTORY_AGENT: '1' };
 }
 
 export function quoteWinArg(arg: string): string {
@@ -99,7 +101,7 @@ export function spawnCommand(command: string, args: string[], opts: ProcessOptio
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const useShell = Boolean(opts.shell);
-    const env = agentEnv(opts.env);
+    const env = agentEnv(opts.cwd, opts.env);
     let child: ChildProcess;
     try {
       if (process.platform === 'win32' && useShell) {
@@ -178,7 +180,7 @@ export function runShellLine(
 ): Promise<ProcessResult> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const env = agentEnv(opts.env);
+    const env = agentEnv(cwd, opts.env);
     let child: ChildProcess;
     try {
       child =
