@@ -62,7 +62,7 @@ export function openQuestions(detection: Detection, flags: SetupFlags, answers: 
   if (!flags.harness && detection.harnesses.filter((h) => h.installed).length !== 1) {
     open.push(['--harness', detection.harnesses.map((h) => `${h.name} (${h.installed ? 'installed' : 'not installed'})`).join(', ')]);
   }
-  if (!flags.mode) open.push(['--mode', 'session (recommended: you watch each role in a chat, and its model does the work), cli (ds-factory runs the agents unattended, with the --model-... flags)']);
+  if (!flags.mode) open.push(['--mode', 'session (recommended: one chat of yours leads the job, and its model does the work), cli (ds-factory runs the agents unattended, with the --model-... flags)']);
   if (answers.mode === 'cli') for (const [alias, given] of [['fast', flags.modelFast], ['smart', flags.modelSmart], ['vision', flags.modelVision]] as const) {
     if (!given) open.push([`--model-${alias}`, isPlaceholder(models[alias]) ? 'no suitable model was found, so pass an id' : `recommended: ${models[alias]}`]);
   }

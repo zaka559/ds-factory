@@ -149,7 +149,7 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
       if (flags.mode) return;
       ui.note(
         [
-          'You run them in your chat: ds-factory opens a new chat window for each role, and you see every step.',
+          'You run them in your chat: one chat leads the job and starts a helper with an empty memory for each role.',
           'The model selected in that chat does the work.',
           '',
           'ds-factory runs them: each role uses the model you choose next. Agents work without asking for each permission,',
@@ -169,7 +169,7 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
 
     async models(flags) {
       if (draft.mode === 'session') {
-        ui.note('Nothing to choose here: the model that you select in each chat does the work. For the designer, select one that can see images.', '3/6 Models');
+        ui.note('Nothing to choose here: the model that you select in the chat does the work. For the designer, select one that can see images.', '3/6 Models');
         return;
       }
       for (const harness of draft.harnesses) {

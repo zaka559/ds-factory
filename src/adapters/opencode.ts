@@ -118,10 +118,43 @@ export async function runOpencode(req: AgentRequest): Promise<AgentResult> {
   }
 }
 
+const ask = (command: string, args: string[], cwd: string) => spawnCommand(command, args, { cwd, timeoutMs: 30_000, shell: process.platform === 'win32' });
+
+/** An answer of the running OpenCode server. */
+async function askServer<T>(command: string, cwd: string, operation: string, params: Record<string, string>): Promise<T[]> {
+  const args = Object.entries(params).flatMap(([key, value]) => ['--param', `${key}=${value}`]);
+  const { stdout } = await ask(command, ['api', operation, ...args], cwd);
+  return (JSON.parse(stdout.slice(stdout.indexOf('{'))) as { data: T[] }).data;
+}
+
+/** The tokens that one step sent. */
+export async function opencodeChatSize(command: string, chatId: string, cwd: string): Promise<{ start: number; now: number } | undefined> {
+  type Message = { tokens?: { input?: number; cache?: { read?: number; write?: number } } };
+  const step = async (order: 'asc' | 'desc'): Promise<number | undefined> => {
+    const messages = await askServer<Message>(command, cwd, 'session.message.list', { sessionID: chatId, type: 'assistant', limit: '20', order });
+    return messages.map((m) => (m.tokens?.input ?? 0) + (m.tokens?.cache?.read ?? 0) + (m.tokens?.cache?.write ?? 0)).find((tokens) => tokens > 0);
+  };
+  const [start, now] = await Promise.all([step('asc'), step('desc')]);
+  return now === undefined ? undefined : { start: start ?? 0, now };
+}
+
+/** Pictures from the helpers of the chat that leads the job. */
+async function picturesFromHelpers(req: AgentRequest, since: number, leadId: string): Promise<RunReport | undefined> {
+  const helpers = await askServer<{ id: string; time: { updated: number } }>(req.command, req.cwd, 'session.list', { parentID: leadId });
+  const pictures = [];
+  for (const helper of helpers.filter((h) => h.time.updated >= since).sort((a, b) => a.time.updated - b.time.updated)) {
+    const { stdout } = await ask(req.command, ['session', 'export', helper.id], req.cwd);
+    pictures.push(...exportedPictures(JSON.parse(stdout.slice(stdout.indexOf('{')))));
+  }
+  return pictures.length > 0 ? { steps: 0, tokens: 0, costUsd: 0, texts: [], pictures } : undefined;
+}
+
 /** Pictures from the chat of a role. A chat window has no output to read, but OpenCode keeps the chat. */
-export async function picturesFromChat(req: AgentRequest, since: number): Promise<RunReport | undefined> {
-  const run = (args: string[]) => spawnCommand(req.command, args, { cwd: req.cwd, timeoutMs: 30_000, shell: process.platform === 'win32' });
+export async function picturesFromChat(req: AgentRequest, since: number, leadId?: string): Promise<RunReport | undefined> {
+  const run = (args: string[]) => ask(req.command, args, req.cwd);
   try {
+    const fromHelpers = leadId ? await picturesFromHelpers(req, since, leadId).catch(() => undefined) : undefined;
+    if (fromHelpers) return fromHelpers;
     const list = JSON.parse((await run(['session', 'list', '--format', 'json', '-n', '10'])).stdout) as Array<{ id: string; directory: string; updated: number }>;
     const chat = list.filter((s) => s.updated >= since && path.resolve(s.directory) === path.resolve(req.cwd)).sort((a, b) => b.updated - a.updated)[0];
     if (!chat) return undefined;

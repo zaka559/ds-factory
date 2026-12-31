@@ -4,15 +4,13 @@ import { ensureDir } from '../core/fs.js';
 import { validateTaskOutput } from '../core/contracts.js';
 import { openChatWindow } from './chatWindow.js';
 import { picturesFromChat } from './opencode.js';
+import { claudePictures } from './claudeChat.js';
+import { changedAt, closeOpenRole, leadChat, leadMessage, readOpenRole, writeOpenRole } from '../core/openRoles.js';
 import { AgentTimeoutError } from './types.js';
-import type { AgentRequest, AgentResult, RunReport } from '../core/types.js';
+import type { AgentRequest, AgentResult, LeadRequest, RunReport } from '../core/types.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function statMtime(file: string): number {
-  try { return fs.statSync(file).mtimeMs; } catch { return 0; }
 }
 
 /** How long to wait for previews once notes.md is there; after that validation reports what is missing. */
@@ -20,6 +18,12 @@ const PREVIEW_GRACE_MS = 120_000;
 
 /** How often to look in the chat for exported pictures. */
 const CHAT_POLL_MS = 10_000;
+
+/** How long a role waits for a chat to pick it up. The person may be away. */
+const PICK_UP_MS = 2 * 3_600_000;
+
+/** After this many steps a new helper is cheaper, because every step sends the whole memory again. */
+const HELPER_STEPS = 30;
 
 function readText(file: string): string {
   try { return fs.readFileSync(file, 'utf8'); } catch { return ''; }
@@ -35,17 +39,66 @@ function renderSessionCommand(req: AgentRequest, promptFile: string, out?: strin
     .replaceAll('{cwd}', req.cwd);
 }
 
-/** The person's chat does the work. Each role gets a chat of its own, so none fills up or reviews its own work. */
+/** What a helper reads first. */
+function helperInstruction(req: AgentRequest, lead: LeadRequest, promptFile: string, out?: string): string {
+  return [
+    '# ds-factory: work for one helper',
+    '',
+    `Role: ${req.role}`,
+    'You work only as this role. The chat that started you leads the job.',
+    `Working directory of this role: ${req.cwd}`,
+    '',
+    '## What to do',
+    `1. Read the role prompt: ${promptFile}`,
+    '2. Follow it exactly.',
+    out ? `3. Write the required artifact to: ${out}` : '3. Produce the artifact described in the prompt.',
+    '4. Then stop. Do not start the next role and do not run ds-factory: it notices the saved file.',
+    '5. Answer with at most five short lines: what you made, and what the person has to know.',
+    ...(lead.progress
+      ? [
+          '',
+          '## When the task is long',
+          `- Notes of earlier helpers on this task: ${lead.progress}. If the file exists, read it first and go on from there.`,
+          `- After about ${HELPER_STEPS} steps, finish the section you are in. If the task is not complete then, write into that file what is finished, the file, page and board ids, your colors, type and spacing, and what is still to do. Do not write the artifact yet. Answer "Not finished", and a new helper goes on.`,
+        ]
+      : []),
+    '',
+  ].join('\n');
+}
+
+/** Jobs of this process whose chat was opened, or whose line was shown. The reviewers start together and need only one. */
+const told = new Set<string>();
+
+/** `run` was started by the person or the dashboard, so somebody has to tell a chat that there is work. */
+async function callChat(req: AgentRequest, lead: LeadRequest, instructionFile: string, openWindow: typeof openChatWindow): Promise<void> {
+  if (process.env.DS_FACTORY_LED || told.has(req.logDir)) return;
+  told.add(req.logDir);
+  const line = leadMessage(lead.jobId);
+  const known = leadChat(req.logDir) !== undefined;
+  const opened = !known && req.openChat === true && (await openWindow({ ...req, cwd: lead.cwd, extraArgs: lead.extraArgs, firstMessage: line }, instructionFile));
+  console.log([
+    '',
+    opened
+      ? '[ds-factory] Opened a chat window that leads this job.'
+      : known
+        ? `[ds-factory] Write "go on" in the chat that leads this job. If it is closed, open a new one and paste: ${line}`
+        : `[ds-factory] Open a new chat in this project and paste: ${line}`,
+    '[ds-factory] Each role works as a helper of that chat, with its model. Leave this running.',
+  ].join('\n'));
+}
+
+/** The person's chat does the work. Each role gets a helper or a chat of its own, so none fills up or reviews its own work. */
 export async function runSessionAgent(req: AgentRequest, openWindow = openChatWindow): Promise<AgentResult> {
   ensureDir(req.logDir);
   const promptFile = path.join(req.logDir, `prompt-${req.role}-${Date.now()}.md`);
   fs.writeFileSync(promptFile, req.prompt, 'utf8');
   const out = req.outputPath ? path.resolve(req.outputPath) : undefined;
-  const beforeMtime = out ? statMtime(out) : 0;
+  const beforeMtime = changedAt(out);
   const beforeText = out ? readText(out) : '';
   const sessionCommand = renderSessionCommand(req, promptFile, out);
-  const handoffFile = req.handoff?.(`${req.role}: in a new chat, read ${promptFile} and follow it.${out ? ` It writes ${out}` : ''}`);
-  const instruction = [
+  const { lead } = req;
+  const handoffFile = req.handoff?.(lead ? `In the chat that leads this job write "go on", or in a new chat: ${leadMessage(lead.jobId)}` : `${req.role}: in a new chat, read ${promptFile} and follow it.${out ? ` It writes ${out}` : ''}`);
+  const instruction = lead ? helperInstruction(req, lead, promptFile, out) : [
     `# ds-factory session handoff`,
     ``,
     `Role: ${req.role}`,
@@ -63,6 +116,22 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
   ].join('\n');
   const instructionFile = path.join(req.logDir, `session-${req.role}-${Date.now()}.md`);
   fs.writeFileSync(instructionFile, instruction, 'utf8');
+  const started = Date.now();
+  try {
+    if (lead) {
+      writeOpenRole(req.logDir, { role: req.role, harness: req.harness, instruction: instructionFile, ...(out ? { output: out } : {}), outputBefore: beforeMtime, ...(lead.progress ? { progress: lead.progress } : {}), startedAt: started, handedOut: 0 });
+      await callChat(req, lead, instructionFile, openWindow);
+      console.log(`[ds-factory] ${req.role}: waiting for ${out ?? 'its file'}`);
+    } else {
+      await openRoleChat(req, instructionFile, promptFile, openWindow, out, sessionCommand);
+    }
+    return await waitForFile(req, instructionFile, promptFile, started, beforeMtime, beforeText, out);
+  } finally {
+    if (lead) closeOpenRole(req.logDir, req.role);
+  }
+}
+
+async function openRoleChat(req: AgentRequest, instructionFile: string, promptFile: string, openWindow: typeof openChatWindow, out?: string, sessionCommand?: string): Promise<void> {
   const opened = req.openChat === true && (await openWindow(req, instructionFile, sessionCommand));
   console.log([
     '',
@@ -76,15 +145,34 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
     ...(sessionCommand && !opened ? [`[ds-factory] Command: ${sessionCommand}`] : []),
     `[ds-factory] Waiting for artifact...`,
   ].join('\n'));
+}
 
-  const started = Date.now();
+/** Pictures that the design tool showed to the agent. The harness keeps them in the chat. */
+async function exportedInChat(req: AgentRequest, instructionFile: string, since: number, leadId?: string): Promise<RunReport | undefined> {
+  if (!req.harness.toLowerCase().includes('claude')) return picturesFromChat(req, since, leadId);
+  try {
+    return { steps: 0, tokens: 0, costUsd: 0, texts: [], pictures: claudePictures(instructionFile, since) };
+  } catch {
+    return undefined; // validation says what is missing
+  }
+}
+
+async function waitForFile(req: AgentRequest, instructionFile: string, promptFile: string, started: number, beforeMtime: number, beforeText: string, out?: string): Promise<AgentResult> {
+  const { lead } = req;
+  const openRole = () => (lead ? readOpenRole(req.logDir, req.role) : undefined);
+  /** A helper has its full time from the moment it starts. */
+  const deadline = (): number => {
+    if (!lead) return started + req.timeoutMs;
+    const at = openRole()?.handedOutAt;
+    return at ? at + req.timeoutMs : started + PICK_UP_MS;
+  };
   let seen = '';
   let settledAt = 0;
   let report: RunReport | undefined;
   let askedAt = 0;
-  while (Date.now() - started < req.timeoutMs) {
+  while (Date.now() < deadline()) {
     if (out) {
-      const mtime = statMtime(out);
+      const mtime = changedAt(out);
       const text = readText(out);
       const changed = mtime > beforeMtime || (text.length > 0 && text !== beforeText);
       // Accept only a file that stopped changing, so a half-written artifact is not picked up.
@@ -98,9 +186,9 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
       const noPreviews = req.role === 'designer' && !validateTaskOutput(path.dirname(out)).ok;
       // Once in any case: after a revision the previews of the last round are still there.
       const ask = askedAt === 0 || (noPreviews && Date.now() - askedAt > CHAT_POLL_MS);
-      if (changed && settledAt > 0 && ask && req.role === 'designer' && req.harness.toLowerCase().includes('open')) {
+      if (changed && settledAt > 0 && ask && req.role === 'designer') {
         askedAt = Date.now();
-        report = await picturesFromChat(req, started);
+        report = await exportedInChat(req, instructionFile, started, openRole()?.chat);
       }
       const waitForPreviews = noPreviews && !report?.pictures.length && Date.now() - settledAt < PREVIEW_GRACE_MS;
       if (changed && text.trim().length > 0 && settledAt > 0 && !waitForPreviews) {
@@ -110,5 +198,6 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
     }
     await sleep(1000);
   }
-  throw new AgentTimeoutError(`Session mode timed out after ${req.timeoutMs}ms waiting for ${out ?? 'output'}`);
+  const minutes = Math.round((Date.now() - started) / 60_000);
+  throw new AgentTimeoutError(lead && !openRole()?.handedOutAt ? `No chat picked up the ${req.role} within ${minutes} minutes` : `Session mode timed out after ${minutes} minutes waiting for ${out ?? 'output'}`);
 }

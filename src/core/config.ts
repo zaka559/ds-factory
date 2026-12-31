@@ -120,9 +120,11 @@ export function validateConfig(raw: unknown): ProjectConfig {
     if (h.session !== undefined) {
       const s = requireObject(h.session, `harnesses.${name}.session`);
       if (s.open !== undefined && typeof s.open !== 'boolean') throw new Error(`harnesses.${name}.session.open must be true or false`);
+      if (s.limit !== undefined && (!Number.isInteger(s.limit) || (s.limit as number) < 20_000)) throw new Error(`harnesses.${name}.session.limit must be a number of tokens, at least 20000`);
       sessionCfg = {
         ...(s.command !== undefined ? { command: requireString(s.command, `harnesses.${name}.session.command`) } : {}),
         ...(s.open !== undefined ? { open: s.open } : {}),
+        ...(s.limit !== undefined ? { limit: s.limit as number } : {}),
       };
     }
     harnesses[name] = {
@@ -214,7 +216,11 @@ interface ResolvedRole {
   modelId: string;
   sessionCommand?: string;
   openChat: boolean;
+  chatLimit: number;
 }
+
+/** Long chats forget and mix things up well before they are technically full. */
+const CHAT_LIMIT = 100_000;
 
 export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
   const roleCfg = config.roles[role] ?? { model: 'smart' };
@@ -233,6 +239,7 @@ export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
     extraArgs: harness.extra_args ?? [],
     modelId,
     openChat: harness.session?.open ?? true,
+    chatLimit: harness.session?.limit ?? CHAT_LIMIT,
     ...(harness.session?.command ? { sessionCommand: harness.session.command } : {}),
   };
 }

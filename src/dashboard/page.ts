@@ -396,7 +396,7 @@ function status(job) {
   if (job.stage === 'needs-info') return ['Question', 'amber'];
   if (job.stage === 'done') return ['Delivered', 'green'];
   if (job.stage === 'rejected') return ['Rejected', 'grey'];
-  if (isRunning(job)) return [workingOn(job), 'blue'];
+  if (isRunning(job)) return job.chat ? ['Waiting for your chat', 'amber'] : [workingOn(job), 'blue'];
   return running ? ['Waiting', 'grey'] : job.runProblem ? ['Run failed', 'red'] : ['Ready to run', 'grey'];
 }
 const COLOR = { amber: 'amber', red: 'red', green: 'green', blue: 'accent', grey: 'edge' };
@@ -448,7 +448,7 @@ const money = (usd) => usd > 0 ? '$' + usd.toFixed(2) : '';
 
 // --- Board and list ----------------------------------------------------------
 
-const command = (text) => '<div class="cmd"><code>' + esc(text) + '</code><button type="button" class="btn icon" data-copy="' + esc(text) + '" aria-label="Copy command" title="Copy command">' + icon(ICONS.copy) + '</button></div>';
+const command = (text) => '<div class="cmd"><code>' + esc(text) + '</code><button type="button" class="btn icon" data-copy="' + esc(text) + '" aria-label="Copy" title="Copy">' + icon(ICONS.copy) + '</button></div>';
 const attributes = (job) => ' data-job="' + esc(job.id) + '"' + (job.id === selected ? ' aria-current="true"' : '');
 const title = (job) => '<div class="line">' + ring(job) + '<button type="button" class="name" data-key="' + esc(job.id) + '">' + esc(job.title) + '</button></div>';
 
@@ -509,7 +509,7 @@ function renderLive() {
   $('live').title = job ? 'Open ' + job.title : '';
   $('live-agent').hidden = !job;
   $('live-agent').innerHTML = job ? agent(nowOf(job)) : '';
-  $('status').innerHTML = job ? AGENTS[nowOf(job)][0] + '<span class="wide"> is working</span> <span class="quiet">' + since(job.updatedAt) + '</span>' : running ? 'A run is starting' : 'Nothing to do right now';
+  $('status').innerHTML = job?.chat ? 'Waiting for your chat' : job ? AGENTS[nowOf(job)][0] + '<span class="wide"> is working</span> <span class="quiet">' + since(job.updatedAt) + '</span>' : running ? 'A run is starting' : 'Nothing to do right now';
   $('needs').hidden = !waiting;
   $('needs').title = 'Show these jobs first';
   $('needs').innerHTML = '<span class="many">' + waiting + '</span><span>' + (waiting === 1 ? '<span class="wide">job </span>needs you' : '<span class="wide">jobs </span>need you') + '</span>';
@@ -561,7 +561,7 @@ async function loadDetail() {
   const id = selected;
   const data = await api('/api/jobs/' + encodeURIComponent(id));
   if (id !== selected) return;
-  const key = JSON.stringify([data, running, runningJob]);
+  const key = JSON.stringify([data, running, runningJob, jobs.find((j) => j.id === id)?.chat]);
   const moved = detail && stepOf(data.job) !== stepOf(detail.job);
   if (key === detailKey || (writing && detail && !moved)) return;
   detail = data; detailKey = key;
@@ -613,6 +613,9 @@ function artworkView(job) {
       '<div class="do">' + (a.url ? '' : '<button type="button" class="btn small bare" data-copy="' + esc(a.prompt) + '" data-said="The description is copied. Paste it into an image generator." title="Copy a description for an image generator">Copy prompt</button>') +
       '<label class="btn small">' + (a.url ? 'Replace' : 'Add picture') + '<input class="unseen" type="file" accept="image/png,image/jpeg,image/webp" data-art="' + esc(a.name) + '" aria-label="' + (a.url ? 'Replace' : 'Add') + ' picture: ' + esc(a.shows) + '"></label></div></div>').join(''));
 }
+
+/** The agents work in a chat of the person, and none has picked up this job yet. */
+const chatView = (chat) => chat ? part(chat.goOn ? 'Go on in your chat' : 'Start in a new chat', '<p>' + (chat.goOn ? 'Write “go on” in the chat that leads this job. If you closed it, open a new chat in this project and paste this line:' : 'The agents work in your chat. Open a new chat in this project and paste this line:') + '</p>' + command(chat.message)) : '';
 
 /** What the decision is about. */
 function workOf(job) {
@@ -691,7 +694,7 @@ function activityOf(job, info) {
     const at = Date.parse(m.startedAt) + m.seconds * 1000;
     return { at: at || 0, html: entry(agent(m.role), a[0], at ? ago(new Date(at).toISOString()) : '', a[2], [minutes(m.seconds), money(m.costUsd)].filter(Boolean).join(', ')) };
   }).concat(detail.messages.map((m) => ({ at: Date.parse(m.at), html: entry(YOU, 'You', m.about + ', ' + ago(m.at), m.text) }))).sort((a, b) => b.at - a.at);
-  const now = isRunning(job) ? entry(agent(nowOf(info)), AGENTS[nowOf(info)][0], 'working now', workingOn(info) + ', ' + since(info.updatedAt)) : '';
+  const now = isRunning(job) && !info.chat ? entry(agent(nowOf(info)), AGENTS[nowOf(info)][0], 'working now', workingOn(info) + ', ' + since(info.updatedAt)) : '';
   return part('Activity', now || events.length ? '<ul class="feed">' + now + events.map((e) => e.html).join('') + '</ul>' : '<p class="quiet">No agent has worked on this job yet.</p>');
 }
 
@@ -712,7 +715,7 @@ function renderSheet() {
     '<div class="in">' + (activeFile ? fileHead(job) + '<div class="page" id="viewer"></div></div>' : '<h2 id="sheet-title">' + esc(job.title) + '</h2><div class="body"><dl class="fields">' +
     field('Status', say(info, true) + '<span class="quiet">' + esc(statusDetail(info)) + '</span>') + field(/-review$/.test(job.stage) ? 'Made by' : isFinished(job) ? 'Last agent' : 'Agent', agent(roleOf(info)) + role[0]) + field('Labels', labelsOf(info, true)) +
     field('Used so far', info.seconds ? [minutes(info.seconds), money(info.costUsd)].filter(Boolean).join(', ') : '') + field('Issue', job.issue ? esc(job.issue) : '') + field('Delivery', pr) + '</dl>' + (job.stage === 'plan-review' ? '<div class="type"><span class="quiet">' + esc(type) + '</span>' + button('type', 'Make it a ' + otherType(job) + ' job', 'small') + '</div>' : '') +
-    '<div class="work">' + workOf(job) + artworkView(job) + '</div><div class="more-info">' + filesOf(job) + activityOf(job, info) + '</div></div></div>') +
+    '<div class="work">' + chatView(info.chat) + workOf(job) + artworkView(job) + '</div><div class="more-info">' + filesOf(job) + activityOf(job, info) + '</div></div></div>') +
     (!activeFile && (canWrite || actions) ? '<div class="foot-bar">' + problem + (canWrite ? '<textarea id="message" aria-label="' + hint + '" placeholder="' + hint + '"></textarea><div class="send">' + send + button('cancel', 'Cancel', 'bare apart') + '</div>' : '') + (actions ? '<div class="choices">' + actions + '</div>' : '') + '</div>' : '');
   document.querySelector('.in').scrollTop = top;
   if ($('message')) $('message').value = typed ?? drafts.get(job.id) ?? '';

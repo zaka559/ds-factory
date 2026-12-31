@@ -1,15 +1,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { RUNNABLE_STAGES, type Job } from '../core/types.js';
 import { ensureDir } from '../core/fs.js';
 import { jobDir, listJobs, loadJob, safeJoin } from '../core/jobs.js';
 import { isGitRepo, repoRootOf } from '../core/git.js';
 import { isJobLocked, isRunActive } from '../core/lock.js';
+import { startRun, type StartRun } from '../core/background.js';
+import { waitsForChat } from '../core/openRoles.js';
 import { imageExt, parseDirections, parseJobType, parsePlan } from '../core/contracts.js';
 import { artworkOf, lookOf } from '../core/artwork.js';
 import { iconTitle } from '../core/icons.js';
@@ -18,23 +18,6 @@ import { addArtwork, approveJob, feedbackJob, requestChanges, retryJob } from '.
 import { PAGE } from './page.js';
 
 /** Starts "ds-factory run <job>" and calls `done` when it ends, with what went wrong if it failed. */
-type StartRun = (repoRoot: string, jobId: string, logFile: string, done: (problem?: string) => void) => void;
-
-/** A process of its own, so that closing the dashboard does not stop the agents. */
-const spawnRun: StartRun = (repoRoot, jobId, logFile, done) => {
-  const log = fs.openSync(logFile, 'a');
-  const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
-  const child = spawn(process.execPath, [cli, 'run', jobId], { cwd: repoRoot, detached: true, windowsHide: true, stdio: ['ignore', log, log] });
-  fs.closeSync(log);
-  child.once('error', (err) => done(err.message));
-  child.once('exit', (code) => {
-    if (code === 0) return done();
-    const lines = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/);
-    done((lines.at(-1) || `it ended with code ${code}`).replace(/^Error: /, ''));
-  });
-  child.unref();
-};
-
 /** The bullets under "## Summary" of a document that an agent wrote. */
 function summaryOf(markdown: string): string[] {
   const section = /^\s*##\s+Summary[^\n]*\n([\s\S]*?)(?=^#|^```|(?![\s\S]))/im.exec(markdown.replace(/\r\n/g, '\n'))?.[1] ?? '';
@@ -279,7 +262,7 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
     ensureDir(logDir);
     started = id;
     runProblems.delete(id);
-    (opts.startRun ?? spawnRun)(repoRoot, id, path.join(logDir, `run-${Date.now()}.log`), (problem) => {
+    (opts.startRun ?? startRun)(repoRoot, id, path.join(logDir, `run-${Date.now()}.log`), (problem) => {
       started = undefined;
       if (problem) runProblems.set(id, problem);
     });
@@ -320,8 +303,13 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
         }
 
         if (method === 'GET' && pathname === '/api/jobs') {
-          const jobs = listJobs(repoRoot).map((j) => ({ ...jobSummary(j, repoRoot), runProblem: runProblems.get(j.id) }));
-          sendJson(res, 200, { project: path.basename(repoRoot), running: started !== undefined || isRunActive(repoRoot), runningJob: runningJob(), jobs });
+          const current = runningJob();
+          const jobs = listJobs(repoRoot).map((j) => ({
+            ...jobSummary(j, repoRoot),
+            runProblem: runProblems.get(j.id),
+            ...(j.id === current ? { chat: waitsForChat(path.join(jobDir(repoRoot, j.id), 'logs'), j.id) } : {}),
+          }));
+          sendJson(res, 200, { project: path.basename(repoRoot), running: started !== undefined || isRunActive(repoRoot), runningJob: current, jobs });
           return;
         }
 

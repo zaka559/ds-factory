@@ -3,7 +3,9 @@ import path from 'node:path';
 import { ensureDir, writeFileAtomic } from '../core/fs.js';
 import { currentBranch, repoRootOf } from '../core/git.js';
 import { jobDir, jobType, resolveJob } from '../core/jobs.js';
-import type { Job } from '../core/types.js';
+import { resolveRole } from '../core/config.js';
+import { leadMessage } from '../core/openRoles.js';
+import { TERMINAL_STAGES, type Job } from '../core/types.js';
 
 export const HANDOFF_REL = path.join('docs', 'handoff-current.md');
 
@@ -18,6 +20,12 @@ function finishedFiles(repoRoot: string, job: Job): string[] {
   const round = `round-${job.round}`;
   const files = ['intake.md', 'plan.md', 'design', 'spec.md', 'build.md', `${round}/gate.md`, `${round}/review-code.md`, `${round}/review-design.md`, 'decision.md'];
   return files.filter((rel) => fs.existsSync(path.join(dir, rel))).map((rel) => `.ds-factory/jobs/${job.id}/${rel}`);
+}
+
+/** One chat leads the job, and helpers of that chat do the work. */
+function inChat(job: Job): boolean {
+  const { mode, sessionCommand } = resolveRole(job.config, 'planner');
+  return mode === 'session' && !sessionCommand && !TERMINAL_STAGES.includes(job.stage);
 }
 
 /** `nextSteps` replaces the usual next command, for example with the role that starts now. */
@@ -35,7 +43,8 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
     else if (job.stage === 'design-review') next.push(`Review design: .ds-factory/jobs/${job.id}/design/`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'needs-info') next.push(`Reply: ds-factory reply ${job.id} -m "..."`);
     else if (job.stage === 'needs-human') next.push(`Inspect: ds-factory status ${job.id} --json`, `Then: ds-factory retry ${job.id} OR ds-factory feedback ${job.id} -m "..."`);
-    else next.push(`Continue: ds-factory run ${job.id}`);
+    else if (!inChat(job)) next.push(`Continue: ds-factory run ${job.id}`);
+    if (inChat(job)) next.push(`Go on in the chat that leads this job, or in a new chat: ${leadMessage(job.id)}`);
   } else {
     next.push('State the next command/action here.');
   }

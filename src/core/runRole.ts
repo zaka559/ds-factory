@@ -15,7 +15,8 @@ import { jobDir as resolveJobDir, saveJob } from './jobs.js';
 import { lockRole, removeLeftoverLocks, type RoleLock } from './roleLock.js';
 import { CONFIG_REL, JOBS_REL, REFERENCES_REL, RULES_REL, WORKTREES_REL } from './config.js';
 import { AgentLimitError, AgentProcessError, AgentTimeoutError, runAgent as defaultRunAgent } from '../adapters/index.js';
-import { placePreviews, readProgress, saveProgress } from './progress.js';
+import { noteFile, placePreviews, readProgress, saveProgress } from './progress.js';
+import { clearOpenRoles } from './openRoles.js';
 import { writeHandoff } from '../commands/handoff.js';
 
 export interface RoleSpec {
@@ -117,9 +118,10 @@ function isResumed(job: Job, spec: RoleSpec): boolean {
  */
 export const DESIGN_STEPS = 20;
 
-function agentTimeoutMs(): number {
+/** A helper gets longer, because the person may have to answer its permission questions. */
+function agentTimeoutMs(mode: 'cli' | 'session'): number {
   const raw = Number(process.env.DS_FACTORY_AGENT_TIMEOUT_MS ?? '');
-  return Number.isFinite(raw) && raw > 0 ? raw : 30 * 60_000;
+  return Number.isFinite(raw) && raw > 0 ? raw : (mode === 'session' ? 60 : 30) * 60_000;
 }
 
 /**
@@ -177,10 +179,11 @@ export async function runAgentSpecs(
   const tasks = specs[0]?.tasks;
   const where = projectNotes(workdir, job.config.project.root);
 
+  clearOpenRoles(logDir);
   const locks: RoleLock[] = [];
   const nextSteps: string[] = []; // the reviewers start together and share one handoff
   const handoff = (next: string): string => {
-    nextSteps.push(next);
+    if (!nextSteps.includes(next)) nextSteps.push(next);
     return writeHandoff(repoRoot, job.id, undefined, nextSteps).path;
   };
   const launches = specs.map(async (spec): Promise<GuardOutcome> => {
@@ -260,8 +263,11 @@ export async function runAgentSpecs(
         modelId: resolved.modelId,
         ...(resolved.sessionCommand ? { sessionCommand: resolved.sessionCommand } : {}),
         ...(resolved.mode === 'session' ? { openChat: resolved.openChat, handoff } : {}),
+        ...(resolved.mode === 'session' && !resolved.sessionCommand
+          ? { lead: { jobId: job.id, cwd: repoRoot, extraArgs: resolved.extraArgs, ...(designTask ? { progress: noteFile(jobDir, designTask) } : {}) } }
+          : {}),
         ...(spec.sessionId ? { sessionId: spec.sessionId } : {}),
-        timeoutMs: agentTimeoutMs(),
+        timeoutMs: agentTimeoutMs(resolved.mode),
         logDir,
         ...(spec.outputHint ? { outputPath: spec.outputHint } : {}),
       };

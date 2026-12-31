@@ -1,4 +1,4 @@
-// Chat mode: each role gets a chat window of its own, and a handoff says where the job stands.
+// Chat mode: chat windows, and a handoff that says where the job stands. The chat that leads a job is in lead.test.ts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -36,7 +36,7 @@ test('chat window: the script starts one chat with a short first message', () =>
   assert.match(chatScript(request({ extraArgs: ['50%'] }), INSTRUCTION, undefined, 'win32'), /"50%%%%"/);
 });
 
-test('chat window: opened once per role, and the chat that waits is told not to do the work', async (t) => {
+test('chat window with a command of your own: opened once per role, and the chat that waits is told not to do the work', async (t) => {
   const env = createTestEnv('ds-factory-chat-');
   const lines: string[] = [];
   t.mock.method(console, 'log', (line: string) => lines.push(line));

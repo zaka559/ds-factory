@@ -60,9 +60,11 @@ export const WAITING_STAGES: Stage[] = [
 export const TERMINAL_STAGES: Stage[] = ['rejected', 'done'];
 
 export interface HarnessSessionConfig {
-  /** false = only print what to do. Default: open a new chat window for each role. */
+  /** false = only print what to paste. Default: open the chat that leads the job in a new window. */
   open?: boolean;
-  command?: string; // runs in the new window instead of the harness command; placeholders: {prompt} {output} {role} {model} {job} {cwd}
+  /** Tokens in the chat that leads the job after which the person is asked for a new one. */
+  limit?: number;
+  command?: string; // each role gets a window with this command instead of a helper. It runs instead of the harness command; placeholders: {prompt} {output} {role} {model} {job} {cwd}
 }
 
 export interface HarnessConfig {
@@ -253,6 +255,15 @@ export interface AgentResult {
   report?: RunReport;
 }
 
+export interface LeadRequest {
+  jobId: string;
+  /** The chat that leads works in the project folder, not in the worktree. */
+  cwd: string;
+  extraArgs: string[];
+  /** Where a helper leaves its notes when the task is too long for one memory. */
+  progress?: string;
+}
+
 export interface AgentRequest {
   role: Role;
   /** Design task, for the name of the log. */
@@ -266,8 +277,12 @@ export interface AgentRequest {
   /** Only for runs that ds-factory starts itself. In chat mode the chat has its own model. */
   modelId: string;
   sessionCommand?: string;
-  /** Chat mode: open a new window for this role. */
+  /** Chat mode: open a new window, for the chat that leads the job or with `sessionCommand` for this role. */
   openChat?: boolean;
+  /** Chat mode: a helper of the chat that leads the job does the work. */
+  lead?: LeadRequest;
+  /** First message of a chat window, instead of the one that points to the instruction file. */
+  firstMessage?: string;
   /** Chat mode: writes the handoff with this next step, and returns its path. */
   handoff?: (next: string) => string;
   sessionId?: string;

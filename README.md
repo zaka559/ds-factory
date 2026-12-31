@@ -50,7 +50,7 @@ Init looks at your computer and your project first, then asks six questions. Eac
 
 Nothing is written until you choose "Write files". Init then runs `doctor` and lists what is left to fix. It never overwrites existing files.
 
-**Each role works in a chat window by default** (`--mode session`). You see every step, and the model selected in that chat does the work. The model ids in the config are not used. With "ds-factory runs them" (`--mode cli`), agents run unattended: they work without asking for each permission, act as your user account, and may use paid models.
+**One chat of yours leads the job by default** (`--mode session`). It starts a helper with an empty memory for each role, and the model selected in that chat does the work. The model ids in the config are not used. With "ds-factory runs them" (`--mode cli`), agents run unattended: they work without asking for each permission, act as your user account, and may use paid models.
 
 ### New project with base branch `dev`
 
@@ -119,28 +119,33 @@ Add mood-board files to `docs/references/` (user-managed, read-only for agents),
 
 ## Chat mode
 
-With `mode: session` (the default), each role works in a chat that you can watch. Run `npx ds-factory run` in a terminal and leave it open:
+With `mode: session` (the default), one chat leads the whole job. Open a chat of OpenCode or Claude Code in your project, also in a desktop app, and paste one line:
 
-1. ds-factory writes `docs/handoff-current.md` and opens a new chat window that starts with the instructions of the role.
-2. You answer the permission questions of that chat. When its file is saved, ds-factory continues and opens the next chat. You can close the old window.
-3. When your approval is needed, `run` ends. Approve, then run it again.
+```text
+Run "npx ds-factory next" and do what it prints.
+```
 
-**The model selected in a chat does the work of that role.** The models in the config count only for `mode: cli`, and in chat mode you can leave them out. This is the same for OpenCode and Claude Code. To give a role another model, change it in the window of that role. To have it right from the first step, pick it before you call `run`:
+1. The chat asks ds-factory which role is next and starts a helper (a subagent) with an empty memory for it. The helper does the work, saves the file and reports in a few lines. Then the chat goes on with the next role by itself.
+2. It stops when you are needed: to approve the plan, pick a direction, approve a design or answer a question. Answer in the chat or in the dashboard. After the dashboard, write "go on" in the chat.
+3. When the chat is full, it gives you the same line for a new chat. Nothing is lost: `docs/handoff-current.md` says where the job stands.
 
-- **OpenCode**: a new chat starts with the model that you picked last, unless your OpenCode config sets `model`.
-- **Claude Code**: a new chat starts with the model that you saved with `/model` (Enter in the list saves it, `s` is for that chat only). `ANTHROPIC_MODEL` and project settings come before it.
+You can also start with `npx ds-factory run` in a terminal or with **Run** in the dashboard. Then ds-factory opens the chat window for you, or shows the line to paste.
+
+**The model selected in the chat does the work.** Helpers use the model of the chat. The models in the config count only for `mode: cli`, and in chat mode you can leave them out. This is the same for OpenCode and Claude Code. To give a role another model, change the model of the chat before that role starts, for example when you approve the plan.
 
 The designer and the design reviewer need a model that can see images.
 
 The mode decides this, not where you type the command. With `mode: cli`, a run that you start from inside a chat still uses the models of the config. `run` prints the model of each role. To switch, use `npx ds-factory init --reconfigure --yes --mode session`. Existing jobs keep the mode they were created with.
 
-A new chat for each role keeps every chat small, and no chat reviews its own work. The two reviews of a design job open at the same time.
+Helpers keep the chat small, and no helper reviews its own work. The two reviews of a design job run at the same time.
 
-- A role has 30 minutes. After that the job stops, and `retry` opens a new chat. If you closed a window too early, stop `run` with Ctrl+C and start it again.
-- Where no window can be opened (SSH, CI), ds-factory prints the line to paste into a new chat. To always get that, set `session: { open: false }` under the harness in the config.
-- `session: { command: "..." }` replaces the command in the new window. Placeholders: `{prompt}` `{output}` `{role}` `{model}` `{cwd}`.
-- ds-factory cannot count the tokens of your chat or stop it. The step and token limits for design tasks work only with OpenCode in `cli` mode.
-- OpenCode chats get no edit rules, because they have no option for them. The checks after each run still apply.
+- **A chat is full at 100,000 tokens.** ds-factory reads the size from the files of Claude Code or from the OpenCode server, before each role. A chat starts with the instructions and tools of its harness, sometimes 80,000 tokens. So it must also have grown by 30% of the limit, because otherwise a new chat would not be smaller. Change it with `session: { limit: 150000 }` under the harness in the config.
+- **A long design**: after about 30 steps a helper writes down where it stands, and a new helper goes on from there. The token limit for design tasks works only with OpenCode in `cli` mode.
+- A helper has 60 minutes, and a role waits two hours for a chat. After that the job stops, and `retry` goes on.
+- To never get a chat window, set `session: { open: false }`. Without a screen (SSH, CI) this is automatic.
+- `session: { command: "..." }` gives each role a window of its own with this command, instead of a helper. Placeholders: `{prompt}` `{output}` `{role}` `{model}` `{cwd}`.
+- A role with another `harness` in the config cannot be a helper of this chat. You get a line to paste into that harness.
+- Helpers get no edit rules, because a chat cannot give them any. The checks after each run still apply: changes outside the job of a role are taken back.
 
 ## Dashboard
 
@@ -192,7 +197,7 @@ No check is skipped to save tokens.
 Every step of an agent sends the whole conversation again, so one long design conversation is by far the most expensive part of a job. With OpenCode in `cli` mode:
 
 - **After 20 steps** the designer writes a summary, and a new conversation goes on from it. The design itself stays in the design tool.
-- **Exported Penpot pictures** are saved by ds-factory. The designer only names them in `notes.md`. This also works in `session` mode with OpenCode, but not with Claude Code.
+- **Exported Penpot pictures** are saved by ds-factory. The designer only names them in `notes.md`. This also works in `session` mode, with OpenCode and with Claude Code.
 - **A limit for each design task**, 3 million tokens by default. It is checked after every conversation, so a task can go a little over it. Then the job stops, and `retry` goes on with the same limit again. Change it with `max_tokens` under `design:` in `.ds-factory/config.yaml`. A job keeps the value it started with.
 - **After a stop** (time, usage limit of your provider, or a closed terminal) `retry` or `run` goes on from the saved progress in `.ds-factory/jobs/<job>/logs/progress-<task>.md`.
 
@@ -264,6 +269,7 @@ npx ds-factory status <job>
 | `npx ds-factory doctor` | Check env/config/harness/skills |
 | `npx ds-factory brief <file> [--title "..."] [--type design\|develop]` | Create local job |
 | `npx ds-factory run [job]` | Advance runnable jobs |
+| `npx ds-factory next [job]` | For the chat that leads a job: says what to do now |
 | `npx ds-factory status [job] [--json]` | Show status |
 | `npx ds-factory approve <job> [--pick A\|B\|C] [--note "..."]` | Approve plan/design task, or pick a direction |
 | `npx ds-factory artwork <job> [<name> <file>]` | List the pictures that the plan needs, or add one |

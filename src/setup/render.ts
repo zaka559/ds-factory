@@ -89,8 +89,8 @@ export function renderConfig(answers: SetupAnswers): string {
   lines.push('');
   lines.push(`base_branch: ${yamlStr(answers.baseBranch)} # jobs start from and deliver to this branch; "auto" = origin HEAD, else main/master`);
   lines.push('');
-  lines.push('# mode: session = each role gets a new chat window that you watch. The model that you select in that chat does the work; the ids below are not used.');
-  lines.push('#   To open the chats yourself, add `session: { open: false }` to the harness.');
+  lines.push('# mode: session = one chat of yours leads the job, and each role is a helper of that chat with an empty memory. The model of the chat does the work; the ids below are not used.');
+  lines.push('#   To open the chat yourself (for example in a desktop app), add `session: { open: false }` to the harness. `limit: 100000` there sets after how many tokens you are asked for a new chat.');
   lines.push('# mode: cli     = ds-factory runs the harness itself, with the models below. Agents run unattended, as your user account.');
   lines.push('#   opencode    -> `opencode run --format json --auto --model <id> ...`');
   lines.push('#   claude-code -> `claude -p --output-format json --model <id> <extra_args>`');

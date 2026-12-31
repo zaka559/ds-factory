@@ -7,9 +7,9 @@ import type { RunReport } from './types.js';
 
 /**
  * What a design task keeps between conversations: a note on where it stands, and the last picture of every exported
- * shape. ds-factory writes both in logs/, where agents may not write.
+ * shape. ds-factory writes both in logs/. In chat mode a helper writes the note itself when it stops early.
  */
-const noteFile = (jobDir: string, taskId: string): string => path.join(jobDir, 'logs', `progress-${taskId}.md`);
+export const noteFile = (jobDir: string, taskId: string): string => path.join(jobDir, 'logs', `progress-${taskId}.md`);
 const picturesDir = (jobDir: string, taskId: string): string => path.join(jobDir, 'logs', `exports-${taskId}`);
 
 /** Last line of the log of a run that ds-factory saw ending. */

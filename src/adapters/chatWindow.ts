@@ -18,7 +18,7 @@ function chatArgs(req: AgentRequest, message: string): string[] {
 
 /** `customCommand` is `session.command` from the config, with its placeholders already filled in. */
 export function chatScript(req: AgentRequest, instructionFile: string, customCommand: string | undefined, platform: NodeJS.Platform): string {
-  const args = chatArgs(req, firstMessage(req.cwd, instructionFile));
+  const args = chatArgs(req, req.firstMessage ?? firstMessage(req.cwd, instructionFile));
   if (platform === 'win32') {
     // "call" returns here even when the harness is a .cmd file, but it reads percent signs twice.
     const line = customCommand ?? [req.command, ...args.map((a) => quoteWinArg(a).replace(/%/g, '%%%%'))].join(' ');
@@ -33,7 +33,7 @@ function canOpenWindow(platform: NodeJS.Platform): boolean {
   return platform === 'win32' || platform === 'darwin' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 }
 
-/** Opens a terminal window with a fresh chat for one role. False when that is not possible here. */
+/** Opens a terminal window with a fresh chat. False when that is not possible here. */
 export async function openChatWindow(req: AgentRequest, instructionFile: string, customCommand?: string): Promise<boolean> {
   const { platform } = process;
   if (!canOpenWindow(platform)) return false;

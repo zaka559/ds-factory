@@ -88,7 +88,7 @@ function sayFound(lines: string[], out: Out): void {
 
 function sayWhoRuns(answers: SetupAnswers, out: Out): void {
   if (answers.mode !== 'cli') {
-    out('Each role gets its own chat window. The model that you select in that chat does the work, not the models in the config.');
+    out('One chat leads the job and starts a helper for each role. The model that you select in that chat does the work, not the models in the config.');
     out('To let ds-factory run the agents unattended with the models in the config, use --mode cli.');
     return;
   }
