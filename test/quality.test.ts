@@ -246,15 +246,15 @@ test('directions: the person picks one of three, and only that one is finished',
     await assert.rejects(approveJob(repo, id, { pick: 'A' }), /Cannot pick/);
     await approveJob(repo, id);
     assert.equal(loadJob(repo, id).stage, 'spec', 'the directions are no design task');
-  });
+  }, { directions: true });
 });
 
-test('directions: not for a page in the same style, not when switched off, and again after a redesign', async () => {
-  const first = async (kind: string, off = false): Promise<string> => {
+test('directions: only when switched on and the look is new, and again after a redesign', async () => {
+  const first = async (kind: string, directions?: boolean): Promise<string> => {
     let stage = '';
     await withRepo(async (repo, env) => {
       const file = path.join(repo, '.ds-factory', 'config.yaml');
-      if (off) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('  critic_rounds: 0', '  critic_rounds: 0\n  directions: false'));
+      if (directions !== undefined) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('  critic_rounds: 0', `  critic_rounds: 0\n  directions: ${directions}`));
       const id = brief(repo, env);
       const run = agent({ intake: intake(kind), designer });
       await drive(repo, id, run);
@@ -263,7 +263,8 @@ test('directions: not for a page in the same style, not when switched off, and a
     });
     return stage;
   };
-  assert.deepEqual([await first('extend'), await first('redesign'), await first('new', true)], ['design-review', 'direction-review', 'design-review']);
+  assert.deepEqual([await first('new'), await first('redesign')], ['design-review', 'design-review'], 'one version by default');
+  assert.deepEqual([await first('new', false), await first('extend', true), await first('redesign', true)], ['design-review', 'design-review', 'direction-review']);
   await withRepo(async (repo, env) => {
     const id = brief(repo, env);
     let fail = false;
@@ -280,7 +281,7 @@ test('directions: not for a page in the same style, not when switched off, and a
     await drive(repo, id, run);
     await approveJob(repo, id);
     assert.equal((await drive(repo, id, run)).stage, 'direction-review');
-  });
+  }, { directions: true });
 });
 
 test('directions: the notes need all three, with a name and an idea', () => {
@@ -394,17 +395,17 @@ test('references: the plan must say what to take from each picture', async () =>
   });
 });
 
-test('config: directions and critic can be switched off, and mistakes are named', async () => {
+test('config: directions can be switched on and the critic off, and mistakes are named', async () => {
   await withRepo(async (repo) => {
     const file = path.join(repo, '.ds-factory', 'config.yaml'), yaml = fs.readFileSync(file, 'utf8');
     const read = (line: string) => { fs.writeFileSync(file, yaml.replace('  critic_rounds: 0', line)); return loadConfig(repo).design; };
-    assert.deepEqual([read('  directions: false').directions, read('  critic_rounds: 1').critic_rounds], [false, 1]);
+    assert.deepEqual([read('  directions: true').directions, read('  critic_rounds: 1').critic_rounds], [true, 1]);
     assert.throws(() => read('  directions: maybe'), /design\.directions/);
     assert.throws(() => read('  critic_rounds: -1'), /design\.critic_rounds/);
   });
   const answers = defaultAnswers({ root: '.', setup: [], checks: [] });
-  assert.match(renderConfig(answers), /^ {2}# directions: true [^\n]*\n {2}# critic_rounds: 2 /m);
-  assert.match(renderConfig({ ...answers, design: { ...answers.design, directions: false, critic_rounds: 0 } }), /^ {2}directions: false [^\n]*\n {2}critic_rounds: 0 /m);
+  assert.match(renderConfig(answers), /^ {2}# directions: false [^\n]*\n {2}# critic_rounds: 2 /m);
+  assert.match(renderConfig({ ...answers, design: { ...answers.design, directions: true, critic_rounds: 0 } }), /^ {2}directions: true [^\n]*\n {2}critic_rounds: 0 /m);
 });
 
 test('command line and dashboard: add a picture and pick a direction', async () => {
@@ -449,7 +450,7 @@ test('command line and dashboard: add a picture and pick a direction', async () 
     } finally {
       await h.close();
     }
-  });
+  }, { directions: true });
 });
 
 test('references: a folder with a brief is only for the jobs of that brief', async () => {

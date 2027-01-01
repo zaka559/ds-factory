@@ -168,6 +168,8 @@ interface FixtureRepoOptions {
   finalLook?: boolean;
   /** Keep the default number of critic rounds. */
   critic?: boolean;
+  /** Three rough directions before the design of a new look. */
+  directions?: boolean;
   delivery?: 'auto' | 'github' | 'local';
   maxRounds?: number;
   checks?: string[];
@@ -224,6 +226,7 @@ function fixtureConfig(opts: FixtureRepoOptions = {}): string {
   lines.push('  tool: "pen.dev"');
   lines.push('  notes: "Fake design tool for tests"');
   if (!opts.finalLook) lines.push('  final_look: false'); // most tests go on to the end; person.test.ts covers it
+  if (opts.directions) lines.push('  directions: true');
   if (!opts.critic) lines.push('  critic_rounds: 0'); // most tests count the agent runs; quality.test.ts covers the critic
   if (opts.baseBranch) lines.push(`base_branch: ${JSON.stringify(opts.baseBranch)}`);
   lines.push(`default_harness: ${opts.harness ?? 'opencode'}`);

@@ -100,7 +100,7 @@ export interface DesignSection {
   notes: string;
   /** Tokens for one design task before ds-factory asks how to go on. Default: MAX_TASK_TOKENS in engine.ts. */
   max_tokens?: number;
-  /** false = design at once, without three rough directions to choose from. */
+  /** true = three rough directions to choose from before a new look is designed. Default: one design at once. */
   directions?: boolean;
   /** How often the critic may send a design back before the person sees it. 0 = no critic. Default: CRITIC_ROUNDS in engine.ts. */
   critic_rounds?: number;
@@ -246,6 +246,8 @@ export interface Job {
   missingPhotos?: Record<string, string[]>;
   /** The folder of the brief in docs/references. Its pictures are only for the jobs of this brief. */
   references?: string;
+  /** The Motif board that the brief names. Its copy is in the folder "motif" of the job. */
+  motif?: string;
   /** Pictures that the person added. The others were made by the designer. */
   ownArtwork?: string[];
   taskIndex: number;

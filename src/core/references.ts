@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { REFERENCES_REL } from './config.js';
+import { isPicture } from './contracts.js';
+import type { Job } from './types.js';
 
 const BRIEF = /(^|\/)brief\.md$/i;
 
@@ -27,4 +29,30 @@ export function folderOfBrief(repoRoot: string, briefFile: string): string | und
   if (rel.startsWith('../') || path.isAbsolute(rel) || !rel.includes('/')) return undefined;
   if (!BRIEF.test(rel)) throw new Error(`Name the brief "brief.md" when it is in a folder of ${REFERENCES_REL}. The name tells other jobs that the pictures beside it are not for them.`);
   return path.posix.dirname(rel);
+}
+
+/** In the job folder: what ds-factory saved from the Motif board of the job. */
+export const BOARD_DIR = 'motif';
+export const BOARD_TEXT = 'board.md';
+
+export interface BoardFiles {
+  text: string;
+  pictures: string[];
+  styles: string[];
+  /** Names of the references, such as "hero-1" for hero-1.jpg, hero-1.2.jpg and hero-1.own1.jpg. */
+  references: string[];
+}
+
+/** undefined = the brief names no board, and then nothing of Motif is used. */
+export function boardFiles(jobDir: string, job: Pick<Job, 'motif'>): BoardFiles | undefined {
+  if (!job.motif) return undefined;
+  const dir = path.join(jobDir, BOARD_DIR);
+  const files = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const pictures = files.filter(isPicture);
+  return {
+    text: path.join(dir, BOARD_TEXT),
+    pictures: pictures.map((f) => path.join(dir, f)),
+    styles: files.filter((f) => /^style-.*\.md$/.test(f)).map((f) => path.join(dir, f)),
+    references: [...new Set(pictures.map((f) => f.split('.')[0]))],
+  };
 }

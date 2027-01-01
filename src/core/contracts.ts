@@ -218,13 +218,14 @@ export const isPicture = (file: string): boolean => /\.(png|jpe?g|webp)$/i.test(
 /** With more pictures than this, the plan only has to speak about the ones it uses. */
 const MAX_NOTED_REFERENCES = 12;
 
-/** Reference pictures about which the plan does not say what to take from them. */
-export function missingReferenceNotes(plan: string, references: string[]): string[] {
+/** Reference pictures, and references of a Motif board such as "hero-1", about which the plan does not say what to take from them. */
+export function missingReferenceNotes(plan: string, references: string[], board: string[] = []): string[] {
   const pictures = references.filter(isPicture);
-  if (pictures.length === 0) return [];
+  if (pictures.length + board.length === 0) return [];
   const section = /^##\s+References\b[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im.exec(plan.replace(/\r\n/g, '\n'))?.[1] ?? '';
-  if (pictures.length > MAX_NOTED_REFERENCES) return section.trim() ? [] : ['no "## References" section'];
-  return pictures.filter((p) => !section.toLowerCase().includes(path.posix.basename(p).toLowerCase()));
+  const silent = board.filter((name) => !new RegExp(`(?<![a-z0-9-])${name}(?![a-z0-9-])`, 'i').test(section));
+  if (pictures.length > MAX_NOTED_REFERENCES) return section.trim() ? silent : ['no "## References" section'];
+  return [...silent, ...pictures.filter((p) => !section.toLowerCase().includes(path.posix.basename(p).toLowerCase()))];
 }
 
 export const DIRECTION_IDS = ['A', 'B', 'C'] as const;

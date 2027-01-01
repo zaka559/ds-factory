@@ -88,7 +88,7 @@ export function renderConfig(answers: SetupAnswers): string {
   const max = answers.design.max_tokens;
   lines.push(`  ${max ? '' : '# '}max_tokens: ${max ?? 3000000} # for one design task, checked after every conversation; then ds-factory asks you`);
   const { directions, critic_rounds: rounds, final_look: last } = answers.design;
-  lines.push(`  ${directions === undefined ? '# ' : ''}directions: ${directions ?? true} # for a new look: three rough layouts first, and you pick one`);
+  lines.push(`  ${directions === undefined ? '# ' : ''}directions: ${directions ?? false} # true = for a new look, three rough layouts first, and you pick one`);
   lines.push(`  ${rounds === undefined ? '# ' : ''}critic_rounds: ${rounds ?? 2} # how often a critic may send a design back before you see it; 0 = no critic`);
   lines.push(`  ${last === undefined ? '# ' : ''}final_look: ${last ?? true} # you see the finished app before it is delivered`);
   lines.push('');

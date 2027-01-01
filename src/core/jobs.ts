@@ -111,6 +111,7 @@ interface NewJobInput {
   /** Chosen by the person. */
   type?: JobType;
   references?: string;
+  motif?: string;
 }
 
 export function createJob(repoRoot: string, input: NewJobInput): Job {
@@ -132,6 +133,7 @@ export function createJob(repoRoot: string, input: NewJobInput): Job {
     deliveryMode: input.deliveryMode,
     ...(input.type ? { type: input.type, typeBy: 'you' as const } : {}),
     ...(input.references ? { references: input.references } : {}),
+    ...(input.motif ? { motif: input.motif } : {}),
     taskIndex: 0,
     taskApprovals: {},
     round: 1,

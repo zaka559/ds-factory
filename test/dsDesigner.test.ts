@@ -179,7 +179,7 @@ test('job: three rough pages, a pick, pages for each task, and an approval of ev
     const stopped = await drive(repo, id, run);
     assert.equal(stopped.reason, 'approval-invalid');
     assert.match(stopped.error!, /design\/T1 files changed since approval/);
-  });
+  }, { directions: true });
 });
 
 test('taste: intake asks once, the planner gets the answer, and the designer gets it only from the plan', async () => {
@@ -200,7 +200,7 @@ test('taste: intake asks once, the planner gets the answer, and the designer get
     assert.match(last('planner'), /Answers of the person[\s\S]*never neon[\s\S]*## Taste/);
 
     await approveJob(repo, id);
-    assert.equal((await drive(repo, id, run)).stage, 'direction-review');
+    assert.equal((await drive(repo, id, run)).stage, 'design-review');
     assert.match(last('designer'), /"Warm like a bakery"/);
     assert.doesNotMatch(last('designer'), /never neon/, 'the planner decides what the designer gets');
   });

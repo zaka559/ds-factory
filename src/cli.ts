@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { packageRoot } from './core/skills.js';
 import { INIT_USAGE, INIT_VALUE_FLAGS, detectForDoctor, runInit, type SetupDeps } from './commands/setup.js';
 import { runDoctor } from './commands/doctor.js';
-import { createBriefJob } from './commands/brief.js';
-import { jobType, listJobs, loadJob, resolveJob } from './core/jobs.js';
+import { createJobFromBrief } from './commands/brief.js';
+import { jobDir, jobType, listJobs, loadJob, resolveJob } from './core/jobs.js';
 import { isGitRepo, repoRootOf } from './core/git.js';
 import { parseJobType, parsePlan } from './core/contracts.js';
 import { needsDirections, runFactory } from './core/engine.js';
@@ -31,6 +31,7 @@ import { stageHint } from './core/stageHint.js';
 import { artworkOf, lookOf } from './core/artwork.js';
 import { iconTitle } from './core/icons.js';
 import { criticText, DIRECTIONS, movementDir } from './core/directions.js';
+import { boardFiles } from './core/references.js';
 import { takeMoments } from './quality/motion.js';
 import { TERMINAL_STAGES, type Job, type JobType } from './core/types.js';
 
@@ -66,7 +67,7 @@ Usage:
 
 Human checkpoints:
   Approve the plan at plan-review, then approve each design task at design-review.
-  For a new look you first pick one of three rough directions at direction-review.
+  With "directions: true" in the config you first pick one of three rough directions for a new look.
   The last task approval is design sign-off. At final-review you see the finished app
   and approve it once more before it is delivered (design jobs). Approvals work only through this CLI
   or the local dashboard, never through GitHub comments.
@@ -299,9 +300,11 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         const parsed = parseArgs(rest, new Set(['--title', '--type']));
         const file = requirePositional(parsed, 0, 'brief file');
         const title = parsed.flags['--title'];
-        const job = createBriefJob(process.cwd(), file, typeof title === 'string' ? title : undefined, typeFlag(parsed));
+        const job = await createJobFromBrief(process.cwd(), file, typeof title === 'string' ? title : undefined, typeFlag(parsed));
         io.out(`Created job ${job.id} — ${job.title} (delivery: ${job.deliveryMode})`);
         if (job.references) io.out(`References: docs/references/${job.references}/ and the shared ones`);
+        const board = boardFiles(jobDir(repoRootOf(process.cwd()), job.id), job);
+        if (board) io.out(`Motif board: ${job.motif} (${board.references.length} references, saved with the job)`);
         io.out(`Next: ds-factory run ${job.id}`);
         return 0;
       }

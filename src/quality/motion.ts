@@ -12,7 +12,7 @@ export const MOMENTS = [0, 1, 2, 4, 8];
 export type MomentTaker = (jobDir: string, task: PlanTask, outDir: string) => Promise<string[]>;
 
 /** Edge or Chrome is enough, as for ds-designer. */
-async function launch(): Promise<import('playwright').Browser> {
+export async function launchBrowser(): Promise<import('playwright').Browser> {
   const { chromium } = await import('playwright');
   let why: unknown;
   for (const channel of [undefined, 'msedge', 'chrome']) {
@@ -36,7 +36,7 @@ export const takeMoments: MomentTaker = async (jobDir, task, outDir) => {
   const files: string[] = [];
   let browser: import('playwright').Browser | undefined;
   try {
-    browser = await launch();
+    browser = await launchBrowser();
     for (const { file, sizes } of task.pages) {
       const { width, height } = DEFAULT_VIEWPORTS[sizes[0] === 'phone' ? 1 : 0];
       // Half the size is enough for a movement, and a model reads it with few tokens.

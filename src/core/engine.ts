@@ -12,7 +12,7 @@ import { ARTWORK_DIR, artworkFile, artworkOf } from './artwork.js';
 import { lookOf } from './artwork.js';
 import { DIRECTIONS, directionsTask, movementDir } from './directions.js';
 import { keepDesign } from './designs.js';
-import { jobReferences } from './references.js';
+import { boardFiles, jobReferences } from './references.js';
 import { checkDirectionPages, checkTaskPages, DsDesignerError, dsDesignerProblem, dsDesignerState, PageProblems, usesDsDesigner, type TaskPages } from './dsDesigner.js';
 import {
   MAX_PLAN_CODE_LINES,
@@ -433,7 +433,7 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
         parseEffect(md);
         const lost = parseArtwork(md).find((a) => a.file && !artworkFile(repoRoot, dir, a));
         if (lost) throw new Error(`artwork ${lost.name}: docs/references/${lost.file} is not a PNG, JPG or WebP picture. Leave "file" out when there is no such picture`);
-        const silent = missingReferenceNotes(md, jobReferences(listFilesRecursive(references), job.references));
+        const silent = missingReferenceNotes(md, jobReferences(listFilesRecursive(references), job.references), boardFiles(dir, job)?.references);
         if (silent.length > 0) throw new Error(`"## References" in plan.md says nothing about: ${silent.join(', ')}`);
       }
       return tasks;
@@ -487,11 +487,11 @@ function checkDesignFiles(dir: string, id: string): string {
   return notes;
 }
 
-/** Only a new look has something to choose, and only before anything was designed. */
+/** One design is the default. Only when the config asks for three, and only for a new look before anything was designed. */
 export function needsDirections(job: Job, dir: string): boolean {
   return (
     (job.designKind === 'new' || job.designKind === 'redesign') &&
-    job.config.design.directions !== false &&
+    job.config.design.directions === true &&
     !job.direction &&
     job.taskIndex === 0 &&
     Object.keys(job.taskApprovals).length === 0 &&

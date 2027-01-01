@@ -2,7 +2,7 @@
 
 Small local runtime for UI/UX design + front-end delivery. Agents do the work; the runtime enforces state, approvals, hashes, gate, and delivery.
 
-- Human checkpoints are mandatory: approve the plan, pick one of three directions when the look is new, then approve each design task (last approval = design sign-off). Jobs without design work have only the plan approval.
+- Human checkpoints are mandatory: approve the plan, then approve each design task (last approval = design sign-off). Jobs without design work have only the plan approval.
 - The design is real HTML pages, made with [ds-designer](https://github.com/zaka559/ds-designer). You open them live, and ds-factory checks them. Penpot, Pencil and other MCP design tools work too: then the design stays there, and ds-factory stores previews, notes and the link.
 - Per-project install (no global link). File-based state, git worktrees, one active run.
 - Clean project layout: `docs/` for human inputs, `.ds-factory/` for runtime state.
@@ -135,6 +135,20 @@ npx ds-factory brief docs/references/landing-page/brief.md
 
 A folder with a `brief.md` is read only by the jobs of that brief. All other files and folders are shared. The brief in such a folder must have the name `brief.md`. Add or change files only while no agent is working, because a change during a run stops the job.
 
+### References from Motif
+
+If you keep your design references in Motif, name one board in the brief, on a line of its own:
+
+```text
+Motif board: my landing page
+```
+
+- `npx ds-factory brief` then reads the board once and saves its sections, notes, colors and pictures with the job, in `.ds-factory/jobs/<job>/motif/`. Git ignores that folder. If you change the board later, only the next job sees it.
+- The planner, the designer and the critic get them. What you wrote on the board counts more than what a website shows. The plan says for each reference what it takes from it, asks you when references clash, and names sections that the board does not have.
+- Without that line, Motif is not used at all. The line works only in a brief, not in a GitHub issue.
+- It needs `MOTIF_URL` (the address of Motif) and `MOTIF_AGENT_KEY` (in Motif under Settings, Agent access) as environment variables. ds-factory only reads, and never saves the key.
+- One job uses one board with at most 30 references. What is in "Unsorted" is not used. When the name is wrong or Motif cannot be reached, you get the reason and no job is created.
+
 ## Chat mode
 
 With `mode: session` (the default), one chat leads the whole job. Open a chat of OpenCode or Claude Code in your project, also in a desktop app, and paste one line:
@@ -217,17 +231,17 @@ These things keep a design from looking generated:
 - **Real icons.** All icons come from one free set, and no agent draws them. ds-factory finds the set that your project uses. Without one, the plan picks Lucide, Phosphor, Tabler, Heroicons or Material Symbols. The designer places them as editable shapes, and the builder uses the same ones. ds-factory loads them from `api.iconify.design` and sends only the names of the icons.
 - **At most one moving effect**, such as a slow light behind the headline. The plan describes it only when the request asks for it or the idea needs it. With ds-designer it already runs in the page. Another design tool cannot show it, so the design has a still version and the builder makes the effect in code. People who turned motion off, and slow devices, see the still version.
 - **Your taste.** With ds-designer, intake asks up to three short questions when a new look is needed and neither the brief, the project rules nor reference pictures say what you like. "You decide" is a fine answer. The planner collects your words under "Taste" in the plan, and the designer gets them from there. Check that section when you approve the plan.
-- **Three directions.** For a new look or a redesign, the designer first makes three rough versions of the first screen. You pick one, and only that one is finished: `npx ds-factory approve <job> --pick A`, or ask for others with `request-changes`.
+- **One design, or three directions first.** The designer makes one design. With `directions: true` in the config, it first makes three rough versions of the first screen for a new look or a redesign. You pick one, and only that one is finished: `npx ds-factory approve <job> --pick A`, or ask for others with `request-changes`.
 - **A critic.** Before you see a design, the model of `reviewer-design` compares it with the plan, the direction and your references. It can send the design back twice. The dashboard says what it found. It needs a model that can see pictures. For a moving effect in the pages of ds-designer it gets pictures of five moments, from 0 to 8 seconds. So it can judge what moves and in which direction, but not whether it runs smoothly. At the design you read whether the movement was checked. Watch it yourself with **Open live**.
 - **Notes about your references.** For each picture in `docs/references/` the plan says what to take from it. Correct these notes at plan-review if you meant something else.
 - **The same look in the next job.** After the delivery, the approved pages of ds-designer are copied to `docs/designs/<job>/`. A later job in the same style starts from their colors, type and components. Commit the folder to keep it with the project.
 - **Your own rules for designs.** What you write in `notes` under `design:` goes to the designer of every job.
 
-Directions and critic use extra tokens. To change them for new jobs, set this in `.ds-factory/config.yaml`:
+Directions and critic use extra tokens. To change the defaults for new jobs, set this in `.ds-factory/config.yaml`:
 
 ```yaml
 design:
-  directions: false   # design at once
+  directions: true    # three rough versions first, default false
   critic_rounds: 0    # 0 = no critic, default 2
   final_look: false   # deliver without showing you the finished app first
 ```
@@ -290,10 +304,10 @@ flowchart TD
   I -->|ACCEPT| P[plan] --> PR[plan-review]
   PR -->|request changes| P
   PR -->|approve plan, develop job| S
-  PR -->|approve plan, new look| W[three directions] --> WR[direction-review]
+  PR -->|approve plan, new look, directions: true| W[three directions] --> WR[direction-review]
   WR -->|request changes| W
   WR -->|pick one| D
-  PR -->|approve plan, same style| D[design T1..Tn] --> C[critic]
+  PR -->|approve plan| D[design T1..Tn] --> C[critic]
   C -->|CHANGES, at most twice| D
   C --> DR[design-review]
   DR -->|request changes| D
@@ -314,8 +328,6 @@ Typical run:
 npx ds-factory brief ./brief.md
 npx ds-factory run                  # -> plan-review
 npx ds-factory approve <job>        # approve plan
-npx ds-factory run                  # new look: -> direction-review
-npx ds-factory approve <job> --pick B
 npx ds-factory run                  # -> design-review (T1)
 npx ds-factory approve <job>        # approve each task; last = sign-off
 npx ds-factory run                  # spec/build/gate/review -> final-review
