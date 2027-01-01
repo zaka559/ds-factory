@@ -218,7 +218,7 @@ These things keep a design from looking generated:
 - **At most one moving effect**, such as a slow light behind the headline. The plan describes it only when the request asks for it or the idea needs it. With ds-designer it already runs in the page. Another design tool cannot show it, so the design has a still version and the builder makes the effect in code. People who turned motion off, and slow devices, see the still version.
 - **Your taste.** With ds-designer, intake asks up to three short questions when a new look is needed and neither the brief, the project rules nor reference pictures say what you like. "You decide" is a fine answer. The planner collects your words under "Taste" in the plan, and the designer gets them from there. Check that section when you approve the plan.
 - **Three directions.** For a new look or a redesign, the designer first makes three rough versions of the first screen. You pick one, and only that one is finished: `npx ds-factory approve <job> --pick A`, or ask for others with `request-changes`.
-- **A critic.** Before you see a design, the model of `reviewer-design` compares it with the plan, the direction and your references. It can send the design back twice. The dashboard says what it found. It needs a model that can see pictures.
+- **A critic.** Before you see a design, the model of `reviewer-design` compares it with the plan, the direction and your references. It can send the design back twice. The dashboard says what it found. It needs a model that can see pictures. For a moving effect in the pages of ds-designer it gets pictures of five moments, from 0 to 8 seconds. So it can judge what moves and in which direction, but not whether it runs smoothly. At the design you read whether the movement was checked. Watch it yourself with **Open live**.
 - **Notes about your references.** For each picture in `docs/references/` the plan says what to take from it. Correct these notes at plan-review if you meant something else.
 - **The same look in the next job.** After the delivery, the approved pages of ds-designer are copied to `docs/designs/<job>/`. A later job in the same style starts from their colors, type and components. Commit the folder to keep it with the project.
 - **Your own rules for designs.** What you write in `notes` under `design:` goes to the designer of every job.
@@ -232,7 +232,7 @@ design:
   final_look: false   # deliver without showing you the finished app first
 ```
 
-The corrections count toward the token limit of the design task. The critic itself does not.
+In `cli` mode the corrections count toward the token limit of the design task. The critic itself does not. In chat mode there is no such limit, so only `critic_rounds` limits what corrections cost.
 
 ## Token use
 
@@ -246,6 +246,8 @@ ds-factory sends each role what it needs, and nothing twice:
 
 - **The designer** gets only its own task from the plan, a short Penpot guide instead of Penpot's long manual, and never draws illustrations or photos from shapes, which used a third of the tokens in one real run.
 
+- **Corrections from the critic** (ds-designer) start with the findings. The designer opens the guide, the references and other pictures again only when a finding needs them.
+
 No check is skipped to save tokens.
 
 ### Design tasks
@@ -254,7 +256,7 @@ Every step of an agent sends the whole conversation again, so one long design co
 
 - **After 20 steps** the designer writes a summary, and a new conversation goes on from it. The design itself stays in the design tool.
 - **Exported Penpot pictures** are saved by ds-factory. The designer only names them in `notes.md`. This also works in `session` mode, with OpenCode and with Claude Code.
-- **A limit for each design task**, 3 million tokens by default. It is checked after every conversation, so a task can go a little over it. Then the job stops, and `retry` goes on with the same limit again. Change it with `max_tokens` under `design:` in `.ds-factory/config.yaml`. A job keeps the value it started with.
+- **A limit for each design task**, 3 million tokens by default. It works only in `cli` mode: in chat mode you see the work and can stop it, and ds-factory knows the tokens of a helper only when its work is done. It is checked after every conversation, so a task can go a little over it. Then the job stops, and `retry` goes on with the same limit again. Change it with `max_tokens` under `design:` in `.ds-factory/config.yaml`. A job keeps the value it started with.
 - **After a stop** (time, usage limit of your provider, or a closed terminal) `retry` or `run` goes on from the saved progress in `.ds-factory/jobs/<job>/logs/progress-<task>.md`.
 
 Tokens are counted with the part that the provider reads from its cache, which most providers charge at a lower price.

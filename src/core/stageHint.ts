@@ -1,3 +1,4 @@
+import { movementText } from './directions.js';
 import { usesDsDesigner } from './dsDesigner.js';
 import type { Job } from './types.js';
 
@@ -28,6 +29,7 @@ export function stageHint(job: Job, dashboard?: string): string[] {
     case 'design-review':
       lines.push(`Review design for current task ${job.taskIndex + 1}: .ds-factory/jobs/${job.id}/design/`);
       if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design"  OR  ${live}`);
+      if (job.critic) lines.push(...[movementText(job.critic) ?? []].flat());
       lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
       break;
     case 'final-review':

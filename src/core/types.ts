@@ -202,6 +202,11 @@ export interface CriticState {
   problem?: string;
   /** What ds-designer noticed in the pages and could not decide. The critic looks at it. */
   hints?: string[];
+  /**
+   * The moving effect of the plan in these pages: there are pictures of some moments, nothing moved, or no pictures
+   * could be made. Left out = no effect, or no real pages.
+   */
+  movement?: 'pictures' | 'still' | 'unseen';
 }
 
 export interface Job {

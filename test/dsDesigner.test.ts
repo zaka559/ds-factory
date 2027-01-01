@@ -14,8 +14,11 @@ import { parsePlan } from '../src/core/contracts.js';
 import { dsDesignerProblem, serveDesign } from '../src/core/dsDesigner.js';
 import { hashFileMap, hashTaskDir, sha256File } from '../src/core/hash.js';
 import { jobDir, loadJob } from '../src/core/jobs.js';
+import { runFactory } from '../src/core/engine.js';
 import { outsideScope } from '../src/core/scope.js';
+import { stageHint } from '../src/core/stageHint.js';
 import { startDashboard } from '../src/dashboard/server.js';
+import { takeMoments, type MomentTaker } from '../src/quality/motion.js';
 import type { AgentRequest, PlanTask } from '../src/core/types.js';
 
 const TASKS: PlanTask[] = [
@@ -240,6 +243,76 @@ test('check: a mistake goes back to the designer, and a hint goes to the critic'
     await requestChanges(repo, id, 'Larger headline');
     await drive(repo, id, run);
     assert.match(calls.filter((c) => c.role === 'designer').at(-1)!.prompt, /Larger headline/);
+  }, { critic: true });
+});
+
+test('movement: the critic gets pictures of moments, and the person hears what nobody could check', async (t) => {
+  t.mock.method(console, 'log', () => undefined);
+  const effect = { where: 'Behind the headline', looks: 'Blue bands', moves: 'The light glides from top left to bottom right', still: 'One moment' };
+  const taken: Record<string, MomentTaker> = {
+    pictures: (_dir, _task, out) => { const f = ['home-0s.png', 'home-8s.png'].map((n) => path.join(out, n)); f.forEach((file) => write(file, 'x')); return Promise.resolve(f); },
+    still: () => Promise.resolve([]),
+    unseen: () => Promise.reject(new Error('no browser')),
+  };
+  const expected: Record<string, [RegExp, RegExp]> = {
+    pictures: [/### The movement[\s\S]*motion.T1.home-0s\.png[\s\S]*home-8s\.png[\s\S]*glides from top left[\s\S]*Judge what moves, in which direction/, /critic saw the movement only in pictures of single moments\. Watch it in the live page/],
+    still: [/nothing moved\. That is a finding when/, /nothing moves in these pages/],
+    unseen: [/say in the summary that nobody has checked the movement/, /Nobody has checked the movement\. Watch it in the live page/],
+  };
+  await withPages(async (repo, env) => {
+    for (const [movement, takeMoments] of Object.entries(taken)) {
+      const calls: AgentRequest[] = [];
+      const runAgent = agent(script({ planner: (req) => write(req.outputPath!, planOf(TASKS, { effect })) }), calls);
+      const id = brief(repo, env);
+      await drive(repo, id, runAgent);
+      await approveJob(repo, id);
+      await runFactory(repo, { jobQuery: id, deps: { runAgent, takeMoments } });
+      const job = loadJob(repo, id);
+      assert.deepEqual([job.stage, job.critic?.movement], ['design-review', movement], job.error);
+      assert.match(calls.find((c) => /critique-1\.md$/.test(c.outputPath!))!.prompt, expected[movement][0]);
+      assert.match(stageHint(job).join('\n'), expected[movement][1]);
+      job.critic = { ...job.critic!, passed: false, sent: 2 };
+      if (movement === 'pictures') assert.match(stageHint(job).join('\n'), /Nobody has checked the movement/, 'the last corrections were not seen');
+    }
+  }, { critic: true });
+});
+
+test('movement: pictures of given moments of a real page', async (t) => {
+  const browser = await openBrowser();
+  if (!browser) return t.skip('no browser');
+  await browser.close();
+  const page = (moves: string): string => `<!doctype html><!-- REAL --><style>body { margin: 0; height: 3000px } i { position: absolute; top: 2000px; left: 0; width: 90px; height: 90px; background: #06f; ${moves} } @keyframes go { to { left: 900px } }</style><i></i>`;
+  await withPages(async (repo) => {
+    const dir = path.join(repo, 'job'), out = path.join(dir, 'logs', 'motion', 'T1');
+    const take = (html: string): Promise<string[]> => {
+      write(path.join(dir, 'design', 'T1', 'home.html'), html);
+      return takeMoments(dir, { ...TASKS[0], pages: TASKS[0].pages!.slice(0, 1) }, out);
+    };
+    const files = await take(page('animation: go 10s linear infinite'));
+    assert.deepEqual(files.map((f) => path.basename(f)), ['home-0s.png', 'home-1s.png', 'home-2s.png', 'home-4s.png', 'home-8s.png']);
+    const pictures = files.map((f) => fs.readFileSync(f).toString('base64'));
+    assert.equal(new Set(pictures).size, 5, 'it is scrolled to, and each moment is another picture');
+    assert.deepEqual(await take(page('animation: go 10s linear infinite')).then((again) => again.map((f) => fs.readFileSync(f).toString('base64'))), pictures, 'the moments are exact');
+    assert.deepEqual(await take(page('')), []);
+    assert.equal(fs.existsSync(out), false, 'no old pictures stay');
+    // This one runs by its own clock, so a picture could not say which moment it shows.
+    await assert.rejects(take(`${page('')}<canvas></canvas><script>setInterval(() => (document.querySelector('canvas').style.marginLeft = performance.now() / 20 + 'px'), 5); document.querySelector('canvas').style.background = 'red'</script>`), /does not follow/);
+  });
+});
+
+test('corrections: the designer reads only what the findings need', async () => {
+  await withPages(async (repo, env) => {
+    const calls: AgentRequest[] = [];
+    const run = agent(script({ 'reviewer-design': (req) => write(req.outputPath!, `## Summary\n- x\n\n## Findings\n1. Uneven gaps\n\nVERDICT: ${/critique-1/.test(req.outputPath!) ? 'CHANGES' : 'PASS'}\n`) }), calls);
+    const id = brief(repo, env);
+    await drive(repo, id, run);
+    await approveJob(repo, id);
+    assert.equal((await drive(repo, id, run)).stage, 'design-review');
+    const [first, correction] = calls.filter((c) => c.role === 'designer').map((c) => c.prompt);
+    assert.match(first, /First run `ds-designer guide[\s\S]*Open each file that fits this task once/);
+    assert.doesNotMatch(first, /A correction is a small job/);
+    assert.match(correction, /Uneven gaps[\s\S]*A correction is a small job[\s\S]*try at most twice/);
+    assert.doesNotMatch(correction, /First run `|Open each file that fits/);
   }, { critic: true });
 });
 

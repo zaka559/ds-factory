@@ -55,7 +55,13 @@ if (command === 'info') {
   const folder = rest[0];
   if (!fs.existsSync(folder)) say({ error: `The folder "${folder}" does not exist.` }, 2);
   else {
-    const server = http.createServer((req, res) => res.end(`live ${path.basename(path.resolve(folder))} ${req.url}`));
+    const server = http.createServer((req, res) => {
+      const file = path.join(folder, req.url);
+      // Only a page with this word is shown for real, for the pictures of a movement.
+      const html = file.endsWith('.html') && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      if (html.includes('REAL')) res.writeHead(200, { 'content-type': 'text/html' }).end(html);
+      else res.end(`live ${path.basename(path.resolve(folder))} ${req.url}`);
+    });
     server.listen(0, '127.0.0.1', () => say({ address: `http://127.0.0.1:${server.address().port}/` }));
     process.stdin.on('end', () => process.exit(0)).resume();
   }

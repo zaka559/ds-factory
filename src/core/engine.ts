@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { Direction, IntakeResult, Job, PlanTask, Role, Stage } from './types.js';
+import type { CriticState, Direction, IntakeResult, Job, PlanTask, Role, Stage } from './types.js';
 import { ROLES, RUNNABLE_STAGES, WAITING_STAGES, TERMINAL_STAGES } from './types.js';
 import { loadConfig, REFERENCES_REL, resolveRole } from './config.js';
 import { jobDir, jobType, listJobs, loadJob, resolveJob, saveJob } from './jobs.js';
@@ -9,7 +9,8 @@ import { writeFileAtomic } from './fs.js';
 import { createWorktree, ensureWorktree, headSha, isAncestor, isGitRepo, repoRootOf } from './git.js';
 import { listFilesRecursive, sha256File } from './hash.js';
 import { ARTWORK_DIR, artworkFile, artworkOf } from './artwork.js';
-import { DIRECTIONS, directionsTask } from './directions.js';
+import { lookOf } from './artwork.js';
+import { DIRECTIONS, directionsTask, movementDir } from './directions.js';
 import { keepDesign } from './designs.js';
 import { jobReferences } from './references.js';
 import { checkDirectionPages, checkTaskPages, DsDesignerError, dsDesignerProblem, dsDesignerState, PageProblems, usesDsDesigner, type TaskPages } from './dsDesigner.js';
@@ -35,6 +36,7 @@ import { approvedHashLine } from '../prompts.js';
 import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
 import { clearProgress, missingPreviews, noteProblem, readProgress, recoverStopped } from './progress.js';
 import { CANNOT_RUN, runGate, type GateDeps } from '../quality/gate.js';
+import { takeMoments, type MomentTaker } from '../quality/motion.js';
 import { chromiumInstalled } from '../quality/browser.js';
 import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
 import { acquireRunLock, withJobLockAsync } from './lock.js';
@@ -53,6 +55,7 @@ import {
 } from '../sources/github.js';
 
 interface EngineDeps extends RuntimeDeps {
+  takeMoments?: MomentTaker;
   browserRunner?: GateDeps['browserRunner'];
   gateDeps?: Omit<GateDeps, 'browserRunner'>;
 }
@@ -580,6 +583,7 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
       if (res.value?.hints.length) critic.hints = res.value.hints;
       else delete critic.hints;
       job.missingPhotos = { ...job.missingPhotos, [task.id]: res.value?.missing ?? [] };
+      if (usesDsDesigner(job) && lookOf(dir).effect) critic.movement = await lookAtMovement(job, dir, task, deps, log);
       critic.next = critic.sent < maxRounds ? 'critic' : 'human';
     } else {
       log(`[${job.id}] the critic looks at ${task.id}`);
@@ -614,6 +618,17 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
       `Approve locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``,
     ].join('\n'),
   );
+}
+
+/** The pictures of a design show everything standing still, so a remark about a movement needs pictures of its own. */
+async function lookAtMovement(job: Job, dir: string, task: PlanTask, deps: EngineDeps, log: (line: string) => void): Promise<CriticState['movement']> {
+  try {
+    const files = await (deps.takeMoments ?? takeMoments)(dir, task, movementDir(dir, task.id));
+    return files.length > 0 ? 'pictures' : 'still';
+  } catch (err) {
+    log(`[${job.id}] no pictures of the movement in ${task.id}: ${(err as Error).message.split('\n')[0]}`);
+    return 'unseen';
+  }
 }
 
 /** One version of a design task: the first one, or the corrections that the critic asked for. Returns the hints for the critic. */

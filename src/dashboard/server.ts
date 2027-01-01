@@ -14,7 +14,7 @@ import { DIRECTION_IDS, imageExt, parseDirections, parseJobType, parsePlan } fro
 import { artworkOf, lookOf } from '../core/artwork.js';
 import { messagesOf } from '../core/messages.js';
 import { iconTitle } from '../core/icons.js';
-import { criticText, DIRECTIONS } from '../core/directions.js';
+import { criticText, DIRECTIONS, movementText } from '../core/directions.js';
 import { pagesOf, serveDesign, usesDsDesigner, type LiveDesign } from '../core/dsDesigner.js';
 import { missingPhotos } from '../core/stageHint.js';
 import { addArtwork, approveJob, feedbackJob, rejectJob, replyJob, requestChanges, retryJob, stopJob } from '../commands/actions.js';
@@ -185,6 +185,7 @@ function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
     artwork,
     look: { ...look, ...(look.icons ? { icons: iconTitle(look.icons) } : {}) },
     critic: job.stage === 'design-review' && job.critic ? criticText(job.critic) : undefined,
+    movement: job.stage === 'design-review' && job.critic ? movementText(job.critic) : undefined,
     html: usesDsDesigner(job),
     missingPhotos: ['design-review', 'final-review', 'done'].includes(job.stage) ? missingPhotos(job) : [],
   };

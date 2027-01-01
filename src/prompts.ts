@@ -4,7 +4,7 @@ import { RULES_REL } from './core/config.js';
 import { jobType } from './core/jobs.js';
 import type { Job, PlanTask, Role } from './core/types.js';
 import { ARTWORK_DIR, type ArtworkState } from './core/artwork.js';
-import { DIRECTIONS } from './core/directions.js';
+import { DIRECTIONS, movementDir } from './core/directions.js';
 import { earlierDesigns } from './core/designs.js';
 import { directionSize, DS_DESIGNER_NOTES, pagesOf, usesDsDesigner } from './core/dsDesigner.js';
 import { jobReferences } from './core/references.js';
@@ -602,7 +602,9 @@ function pageDesignerPrompt(p: PromptParams): string {
     `App routes: ${task.app_routes.join(', ') || '(none)'}`,
     '',
     '## How you design',
-    `You write real HTML pages with the command ds-designer. First run \`${guide}\` and follow it. Where it differs from this prompt, this prompt wins:`,
+    p.critique
+      ? `You correct real HTML pages that were made with the command ds-designer. \`${guide}\` shows its rules. The pages follow them already, so run it only when a finding needs a new part. Where it differs from this prompt, this prompt wins:`
+      : `You write real HTML pages with the command ds-designer. First run \`${guide}\` and follow it. Where it differs from this prompt, this prompt wins:`,
     `- Your folder is ${folder}. Write only there, and choose no other folder name. The project in your working directory is only for reading.`,
     directions
       ? `- Write exactly these pages: A.html, B.html and C.html, all of them rough and in the size "${size}".`
@@ -615,7 +617,7 @@ function pageDesignerPrompt(p: PromptParams): string {
         ? []
         : ['- Put tokens.css and components.css into your folder. The pages of all later tasks use them too.']),
     ...(others.length && !directions ? [`- Other pages of this design, for real links. They may not exist yet: ${others.join(', ')}`] : []),
-    `- Before you finish, run \`${check}\`, open the pictures that it names, and correct what you see. ds-factory runs the same check after you, and a problem comes back to you.`,
+    `- Before you finish, run \`${check}\`, open ${p.critique ? 'those of its pictures that changed' : 'the pictures that it names'}, and correct what you see. ds-factory runs the same check after you, and a problem comes back to you.`,
     '',
     ...(ownNotes && ownNotes !== DS_DESIGNER_NOTES ? ['## Notes of this project about its designs', ownNotes, ''] : []),
     ...(earlier.length
@@ -634,6 +636,10 @@ function pageDesignerPrompt(p: PromptParams): string {
           '## Corrections from the critic',
           'A critic compared the pages with the references, the plan and the direction. Correct every finding and change nothing else. Then add a section "Corrections" to notes.md with one line for each finding. When a finding is wrong, leave it and say why there.',
           fenceUntrusted(p.critique),
+          'A correction is a small job, and every file that you open is sent again with each later step:',
+          '- Read the findings, the parts of the files that they are about, and the pictures that they name. Open the guide, the references or other pictures only when a finding cannot be corrected without them.',
+          '- Correct all findings first. Then check once, and open only the pictures that changed.',
+          '- When a finding is a matter of taste, try at most twice, keep the better version, and say so under "Corrections". The critic and the human look at it after you.',
           '',
         ]
       : []),
@@ -668,7 +674,7 @@ function pageDesignerPrompt(p: PromptParams): string {
         ]
       : []),
     '## Mood-board references (inspiration, not copying)',
-    'The section "References" of the plan says what to take from each one. Open each file that fits this task once, and also those that the plan calls "not seen". Take the reason why it works, such as scale, overlap, depth and contrast, and not its words, brand or colors.',
+    p.critique ? 'The pages are made from these. Open one only when a finding cannot be corrected without it.' : 'The section "References" of the plan says what to take from each one. Open each file that fits this task once, and also those that the plan calls "not seen". Take the reason why it works, such as scale, overlap, depth and contrast, and not its words, brand or colors.',
     refs.length ? refs.map((r) => `- ${path.join(p.referencesDir, r)}`).join('\n') : 'No reference files. Write "References used: none" in notes.md.',
     '',
     '## Plan',
@@ -970,6 +976,29 @@ function reviewerCodePrompt(p: PromptParams): string {
   ].join('\n');
 }
 
+/** What the critic can know about a movement that its pictures do not show. */
+function movementSection(p: PromptParams, taskId: string): string[] {
+  const movement = p.job.critic?.movement;
+  if (!movement || !p.effect) return [];
+  const dir = movementDir(p.jobDir, taskId);
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.png')).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })) : [];
+  return [
+    '### The movement',
+    ...(movement === 'pictures' && files.length > 0
+      ? [
+          'These pictures show the same place at different moments. The number in each name is the second. Open them in this order and compare them:',
+          ...files.map((f) => `- ${path.join(dir, f)}`),
+          'The plan asks for this movement:',
+          fenceUntrusted(p.effect.moves),
+          'Judge what moves, in which direction and how far, and whether the words stay easy to read at each moment. Check also what the human and your earlier remarks said about the movement. Do not judge how sharp the effect is, because it is drawn smaller here. Smoothness and the jump at the end of a loop cannot be seen: say nothing about them.',
+        ]
+      : movement === 'still'
+        ? ['ds-factory looked at several moments between 0 and 8 seconds, and nothing moved. That is a finding when the place of the effect is in this task.']
+        : ['No pictures of it could be made. Do not judge it, and say in the summary that nobody has checked the movement.']),
+    '',
+  ];
+}
+
 /** Looks at a design before the human does. The one who made it does not see its flaws. */
 function criticPrompt(p: PromptParams): string {
   const task = p.task!;
@@ -1003,6 +1032,7 @@ function criticPrompt(p: PromptParams): string {
     '### References',
     refs.length ? refs.map((r) => `- ${path.join(p.referencesDir, r)}`).join('\n') : 'None.',
     '',
+    ...movementSection(p, task.id),
     ...(p.artwork?.length ? ['### Pictures that the design needs', ...p.artwork.map((a) => `- ${a.name}: ${a.shows}. ${a.path ?? (html ? 'Missing, so a placeholder scene with a caption is right for now.' : 'Missing, so a plain rectangle is right for now.')}`), ''] : []),
     '### Plan',
     planForTask(plan, task.id, p.tasks ?? []) || '(missing)',
@@ -1018,7 +1048,7 @@ function criticPrompt(p: PromptParams): string {
     '   - Broken: words that are missing, cut off, overlapping or not centered in their button; uneven gaps between equal things; forgotten shapes; a hard edge where something should fade out; things that nearly line up.',
     '   - Weak: nothing catches the eye first; a large empty area without a purpose; all sizes alike; a key picture that is small or stands alone beside the text; much timider than the references.',
     '   - Generic: it would fit any other company; rows of the same rounded card; decoration without a meaning; pictures, 3D objects or icons drawn from simple shapes; icons of different styles or weights; icons that only decorate.',
-    ...(p.effect ? [`   - The effect (${p.effect.where}): the design shows its still version. It must support the main idea and not compete with it, and words over it must be easy to read. Do not ask for motion, and do not miss it in a task that does not include that place.`] : []),
+    ...(p.effect ? [`   - The effect (${p.effect.where}): the design shows its still version. It must support the main idea and not compete with it, and words over it must be easy to read. ${html ? 'Judge its movement only as the section "The movement" says' : 'Do not ask for motion'}, and do not miss it in a task that does not include that place.`] : []),
     '   - Not what was agreed: something that the plan, the direction or the human asked for is missing or different.',
     `4. Report only what you can point at. ${html ? 'A placeholder scene with a caption' : 'A rectangle named "Artwork"'} is right while the picture is missing: judge only its size and place. Do not ask for another direction, new content or things that a static picture cannot show.`,
     '',

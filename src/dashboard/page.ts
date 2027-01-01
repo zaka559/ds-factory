@@ -654,7 +654,7 @@ function workOf(job) {
     const task = detail.tasks[job.taskIndex], shots = currentShots(job);
     return part('Design ' + (job.taskIndex + 1) + ' of ' + detail.tasks.length + (task ? ': ' + esc(task.title) : ''),
       liveButton() + photosNote() + (shots.length ? screens(shots) : '<p>This design has no screens.</p>') + (task ? goal(task.done_when) : '') +
-      (detail.critic ? '<div class="critic">' + agent('reviewer-design') + '<p>The critic ' + esc(detail.critic) + '.</p></div>' : ''));
+      (detail.critic ? '<div class="critic">' + agent('reviewer-design') + '<p>The critic ' + esc(detail.critic) + '.' + (detail.movement ? '<br>' + esc(detail.movement) : '') + '</p></div>' : ''));
   }
   if (job.stage === 'final-review') {
     const shots = currentShots(job), design = detail.previews.filter((p) => /^T\d+$/.test(p.task));
