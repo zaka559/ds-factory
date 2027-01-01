@@ -9,15 +9,17 @@ import { claudeChatSize, claudeChatTokens, claudePictures, claudeWindow } from '
 import { currentChat } from '../src/adapters/leadChat.js';
 import { opencodeChatSize, opencodeChatUsage, picturesFromChat } from '../src/adapters/opencode.js';
 import { runSessionAgent } from '../src/adapters/session.js';
-import { approveJob } from '../src/commands/actions.js';
+import { approveJob, requestChanges } from '../src/commands/actions.js';
 import { isFull, nextStep } from '../src/commands/next.js';
 import type { StartRun } from '../src/core/background.js';
 import { chatLimit, loadConfig, resolveRole } from '../src/core/config.js';
+import { dashboardAddress } from '../src/core/dashboardAddress.js';
 import { runFactory } from '../src/core/engine.js';
 import { jobDir, loadJob } from '../src/core/jobs.js';
 import { addChatNote } from '../src/core/messages.js';
 import { openRoles, waitsForChat, writeLeadChat, writeOpenRole } from '../src/core/openRoles.js';
 import type { AgentRequest, Role } from '../src/core/types.js';
+import { startDashboard } from '../src/dashboard/server.js';
 
 const CHAT = { harness: 'opencode' as const, id: 'chat-1' };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -83,11 +85,12 @@ test('lead chat: a helper that saved nothing is replaced, and after three the pe
     const next = () => nextStep(repo, id, { startRun: inProcess, chat: CHAT, size: small });
     const [first] = instructionsIn(await next());
     const second = await next();
-    assert.match(second[0], /ended without saving/);
+    assert.match(second.join('\n'), /was handed out before, and its file is not there yet\. If a helper still works on it, wait for that one\. Otherwise start one now/);
+    assert.doesNotMatch(second.join('\n'), /last helper/, 'nobody can know whether one was started');
     assert.deepEqual(instructionsIn(second), [first], 'the same work');
     await next();
     const stuck = await next();
-    assert.match(stuck[0], /3 helpers ended/);
+    assert.match(stuck[0], /task of the intake was handed out 3 times, and its file is still not there/);
     assert.deepEqual(instructionsIn(stuck), []);
     await help(instructionsIn(await next())[0]);
     const planner = instructionsIn(await next())[0];
@@ -183,15 +186,93 @@ test('lead chat: it waits for a decision in the dashboard and then goes on by it
     const second = next(true).then((lines) => (went = lines));
     assert.match((await first).join(), /nothing to do here/);
 
-    await approveJob(repo, id);
+    await approveJob(repo, id, { via: 'terminal' });
     await sleep(2500);
     assert.equal(went, undefined, '"Approve only" starts nothing');
     inProcess(repo, id, '', () => undefined);
-    const [designer] = instructionsIn(await second);
+    const gone = await second;
+    assert.equal(gone[0], 'The person approved the plan in a terminal.');
+    const [designer] = instructionsIn(gone);
     assert.equal(await help(designer), 'designer');
     assert.equal(openRoles(path.join(jobDir(repo, id), 'logs')).every((r) => r.handedOut <= 1), true);
     assert.match((await next())[0], /design-review/);
   });
+});
+
+test('lead chat: it hears what the person decided and why, once, and where the dashboard runs', async (t) => {
+  t.mock.method(console, 'log', () => undefined);
+  await withRepo(async (repo, env) => {
+    chatMode(repo);
+    const id = brief(repo, env);
+    const next = () => nextStep(repo, id, { startRun: inProcess, chat: CHAT, size: small });
+    const work = async () => help(instructionsIn(await next())[0]);
+    await work();
+    await work();
+    assert.match((await next()).join('\n'), /shows it best: npx ds-factory dashboard\./);
+    const dashboard = await startDashboard(repo, 0, { startRun: () => undefined });
+    try {
+      const post = (verb: string, body: object) => fetch(`http://127.0.0.1:${dashboard.port}/api/jobs/${id}/${verb}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ds-factory-token': dashboard.token }, body: JSON.stringify(body) });
+      const asked = (await next()).join('\n');
+      assert.match(asked, new RegExp(`shows it best: it is running at http://127\\.0\\.0\\.1:${dashboard.port}\\.`));
+      assert.ok(!asked.includes(dashboard.token), 'an agent must not be able to decide');
+
+      assert.equal((await post('request-changes', { message: 'More space.\nAnd a footer.' })).status, 200);
+      const told = await next();
+      assert.deepEqual(told.slice(0, 2), ['The person asked for changes to the plan in the dashboard.', 'Their note: "More space. And a footer."']);
+      assert.doesNotMatch((await next()).join('\n'), /The person asked/, 'only once');
+      await help(instructionsIn(told)[0]);
+      await next();
+      await requestChanges(repo, id, 'Shorter', undefined, 'chat');
+      assert.doesNotMatch((await next()).join('\n'), /The person asked/, 'this chat ran the command itself');
+      await work();
+      await next();
+
+      assert.equal((await post('reject', { message: 'No time' })).status, 200);
+      const dropped = await next();
+      assert.deepEqual(dropped.slice(0, 2), ['The person dropped the job in the dashboard.', 'Their note: "No time"']);
+      assert.match(dropped.join('\n'), /is finished/);
+    } finally {
+      await dashboard.close();
+    }
+    assert.equal(await dashboardAddress(repo), undefined, 'closed');
+    // A window that was closed hard leaves the note behind, and another program may have the port now.
+    write(path.join(repo, '.ds-factory', 'jobs', '.dashboard.json'), JSON.stringify({ pid: process.pid, port: 9 }));
+    assert.equal(await dashboardAddress(repo), undefined);
+  });
+});
+
+test('lead chat: it hears why a role works again', async (t) => {
+  t.mock.method(console, 'log', () => undefined);
+  await withRepo(async (repo, env) => {
+    write(path.join(repo, 'check-own.mjs'), "import fs from 'node:fs';\nconst f = `${process.env.FAKE_FACTORY_DIR}/says.txt`;\nif (fs.existsSync(f)) { console.error(fs.readFileSync(f, 'utf8')); process.exit(1); }\n");
+    chatMode(repo);
+    const id = brief(repo, env);
+    const calls: AgentRequest[] = [];
+    const says = path.join(process.env.FAKE_FACTORY_DIR!, 'says.txt');
+    write(says, 'Error: expected 3 prices, got 2');
+    const answer = (req: AgentRequest, finding: string, pass: boolean): void => write(req.outputPath!, `## Summary\n- seen\n\n## Findings\n1. ${finding}\n\nVERDICT: ${pass ? 'PASS' : 'CHANGES'}\n`);
+    let builds = 0;
+    const work = agent({
+      designer: (req, normal) => { normal(); fs.appendFileSync(req.outputPath!, `\nRun ${calls.length}\n`); },
+      builder: (_req, normal) => { builds++; if (builds > 1) fs.rmSync(says, { force: true }); normal(); },
+      'reviewer-design': (req) => (/critique/.test(req.outputPath!) ? answer(req, '**The gaps** of the menu are uneven', /critique-2/.test(req.outputPath!)) : answer(req, 'fine', true)),
+      'reviewer-code': (req) => answer(req, 'The total is wrong in cart.ts', builds > 2),
+    }, calls);
+    const second: string[] = [];
+    for (let i = 0; i < 40 && loadJob(repo, id).stage !== 'done'; i++) {
+      const lines = await nextStep(repo, id, { startRun: inProcess, chat: CHAT, size: small });
+      const todo = instructionsIn(lines);
+      if (lines.some((l) => /waits for the person/.test(l))) await approveJob(repo, id);
+      const first = lines.findIndex((l) => /(is|are) next\.$/.test(l));
+      if (first >= 0 && lines[first + 1] !== '') second.push(`${lines[first]} ${lines[first + 1]}`);
+      await Promise.all(todo.map((w) => help(w, work)));
+    }
+    assert.equal(loadJob(repo, id).stage, 'done', loadJob(repo, id).error);
+    assert.equal(second.length, 3, second.join('\n'));
+    assert.match(second[0], /designer is next\. The critic sent design T1 back \(1 of at most 2\): The gaps of the menu are uneven\. All remarks: \.ds-factory\/jobs\/.*critique-1\.md$/);
+    assert.match(second[1], /builder is next\. Round 2 of 3\. The automatic check failed: .*expected 3 prices, got 2\. Details: \.ds-factory\/jobs\/.*\/round-1\/gate\.md$/);
+    assert.match(second[2], /builder is next\. Round 3 of 3\. The reviewer-code asked for changes: The total is wrong in cart\.ts\. Details: \.ds-factory\/jobs\/.*review-code\.md$/);
+  }, { critic: true, checks: ['node check-own.mjs'] });
 });
 
 test('lead chat: an OpenCode chat gets one message when the person starts the agents', async (t) => {

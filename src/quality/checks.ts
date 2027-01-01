@@ -11,6 +11,30 @@ export interface CommandResult {
   ok: boolean;
 }
 
+/** The lines that say why a command failed, short enough for one line of text. */
+export function failureLine({ stdout, stderr }: Pick<CommandResult, 'stdout' | 'stderr'>): string {
+  const lines = `${stdout}\n${stderr}`.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const telling = lines.filter((l) => /\berror\b|\bfail(ed|ure)?\b|not found|not recognized/i.test(l) && !/complete log of this run/.test(l));
+  return (telling.length > 0 ? telling.slice(0, 2) : lines.slice(-1)).join('; ').slice(0, 240);
+}
+
+/** npm names its own problem. These come from the settings, the network, the login, the disk or file rights of this computer. */
+const NPM_CANNOT = /^npm (?:error|ERR!) code (EALLOWSCRIPTS|E401|ENEEDAUTH|EACCES|EPERM|EBUSY|ENOSPC|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ERR_SOCKET_TIMEOUT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY)\s*$/m;
+/** The same from other package managers, so only in setup commands: a test of the app may print such a word too. */
+const NO_NETWORK = /\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENOSPC)\b/;
+
+/**
+ * True when a command failed because of this computer and not because of the code, so that no builder can correct it.
+ * Everything that is not certain stays with the builder: a wrong package name, for example, also makes an install fail.
+ */
+export function cannotRunHere(result: CommandResult, setup: boolean): boolean {
+  if (result.ok || result.timedOut) return false;
+  const out = `${result.stderr}\n${result.stdout}`;
+  const program = /^[\w.-]+(?=\s|$)/.exec(result.command.trim())?.[0].replace(/[.-]/g, '\\$&');
+  const missing = program !== undefined && new RegExp(`'${program}' is not recognized|(^|\\s)${program}: (command )?not found|: ${program}: not found`, 'm').test(out);
+  return missing || NPM_CANNOT.test(out) || (setup && NO_NETWORK.test(out));
+}
+
 export async function runCommandList(
   worktree: string,
   commands: string[],

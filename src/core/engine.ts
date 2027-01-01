@@ -34,7 +34,7 @@ import { verifyDesignApprovals } from './approvals.js';
 import { approvedHashLine } from '../prompts.js';
 import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
 import { clearProgress, missingPreviews, noteProblem, readProgress, recoverStopped } from './progress.js';
-import { runGate, type GateDeps } from '../quality/gate.js';
+import { CANNOT_RUN, runGate, type GateDeps } from '../quality/gate.js';
 import { chromiumInstalled } from '../quality/browser.js';
 import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
 import { acquireRunLock, withJobLockAsync } from './lock.js';
@@ -168,6 +168,20 @@ function modelLine(job: Job, role: Role): string {
   return mode === 'cli' ? `${role} runs with ${modelId} (${harnessName}, from the config)` : `${role} runs with the model of its own chat (${harnessName})`;
 }
 
+/** For one line of text. */
+const brief = (text: string, max = 300): string => {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max)}...` : line;
+};
+
+/** The first thing that a critic or a reviewer found. */
+function firstFinding(file: string): string {
+  const md = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const findings = /^##+ .*Findings[^\n]*\n([\s\S]*)/im.exec(md)?.[1] ?? md.replace(/^## Summary[^\n]*\n(?:[^#\n][^\n]*\n|\n(?=[-* ]))*/im, '');
+  const first = brief((/^\s*(?:1[.)]|-)\s+(.+)/m.exec(findings)?.[1] ?? '').replace(/\*\*/g, ''), 200);
+  return first && !/[.!?]$/.test(first) ? `${first}.` : first;
+}
+
 const millions = (tokens: number): string => `${(tokens / 1_000_000).toFixed(1)} million`;
 
 /** Hands a run that did not work to the person. A retry starts the same stage again. */
@@ -205,6 +219,7 @@ async function runSingleWithValidation<T>(
       };
     }
     if (failed) log(`[${job.id}] ${corrections ? `${spec.role} corrects its pages (${corrections} of at most ${PAGE_CORRECTIONS})` : `retrying ${spec.role} once after failure`}: ${lastError.split('\n')[0]}`);
+    if (failed) spec.again = `The last work of the ${spec.role} was not accepted: ${brief(lastError)}`;
     failed = false;
     log(`[${job.id}] ${modelLine(job, spec.role)}`);
     const batch = await runAgentSpecs(repoRoot, job, [spec], deps);
@@ -618,7 +633,12 @@ async function runDesigner(repoRoot: string, job: Job, task: PlanTask, tasks: Pl
       task,
       tasks,
       outputHint: path.join(taskDir, 'notes.md'),
-      ...(critique && fs.existsSync(critique) ? { critique: fs.readFileSync(critique, 'utf8').trim() } : {}),
+      ...(critique && fs.existsSync(critique)
+        ? {
+            critique: fs.readFileSync(critique, 'utf8').trim(),
+            again: `The critic sent design ${task.id} back (${job.critic!.sent} of at most ${job.config.design.critic_rounds ?? CRITIC_ROUNDS}): ${firstFinding(critique) || 'see its remarks.'} All remarks: ${path.relative(repoRoot, critique).replaceAll('\\', '/')}`,
+          }
+        : {}),
     },
     deps,
     async () => {
@@ -672,6 +692,7 @@ async function handleBuild(repoRoot: string, job: Job, deps: EngineDeps, log: (l
       allowed: ['build.md'],
       tasks: approvals.tasks,
       outputHint: path.join(dir, 'build.md'),
+      ...(job.round > 1 && job.sentBack ? { again: `Round ${job.round} of ${job.config.max_rounds}. ${job.sentBack}` } : {}),
       ...(job.builderSessionId ? { sessionId: job.builderSessionId } : {}),
     },
     deps,
@@ -699,7 +720,7 @@ async function handleGate(repoRoot: string, job: Job, deps: EngineDeps, log: (li
   }
   const dir = jobDir(repoRoot, job.id);
   const report = await runGate({ repoRoot, job, jobDir: dir, deps: gateDepsOf(deps) });
-  log(`[${job.id}] gate round ${job.round}: ${report.ok ? 'PASS' : `FAIL (${report.reasons.length} problem(s))`}`);
+  log(`[${job.id}] gate round ${job.round}: ${report.ok ? 'PASS' : `FAIL (${report.reasons.length} problem(s)): ${brief(report.reasons.join('; '))}`}`);
   if (report.approvalInvalid) {
     return escalate(repoRoot, job, 'approval-invalid', { error: report.reasons.join('; ') });
   }
@@ -713,12 +734,20 @@ async function handleGate(repoRoot: string, job: Job, deps: EngineDeps, log: (li
   if (report.reasons.every((r) => r.startsWith('browser-unavailable:'))) {
     return escalate(repoRoot, job, 'browser-unavailable', { error: report.reasons.join('; '), resumeStage: 'gate' });
   }
+  // Another round would end the same way. A retry repeats only the check.
+  if (report.reasons.every((r) => r.startsWith(CANNOT_RUN))) {
+    return escalate(repoRoot, job, 'check-cannot-run', {
+      error: `${report.reasons.map((r) => r.slice(CANNOT_RUN.length)).join('; ')}\nThis comes from this computer and not from the code, so no builder can correct it. Remove the cause, then try again: only the check is repeated.`,
+      resumeStage: 'gate',
+    });
+  }
   const maxRounds = job.config.max_rounds;
   if (job.round >= maxRounds) {
     return escalate(repoRoot, job, 'max-rounds', {
       error: `Gate failed in the final round (${job.round}/${maxRounds}): ${report.reasons.slice(0, 5).join('; ')}`,
     });
   }
+  job.sentBack = `The automatic check failed: ${brief(report.reasons.join('; '))}. Details: ${path.relative(repoRoot, report.reportPath).replaceAll('\\', '/')}`;
   job.round += 1;
   transition(repoRoot, job, 'build');
 }
@@ -801,6 +830,7 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       previousReview: lastReview(repoRoot, job, dir, r.key),
       ...(sessions[r.key] ? { sessionId: sessions[r.key], fix: true, refused: failures[r.key] } : refused ? { refused } : {}),
     }));
+    if (attempt > 0) for (const [i, spec] of specs.entries()) spec.again = `The last work of the ${spec.role} was not accepted: ${brief(refused ?? failures[pending[i].key])}`;
     for (const spec of specs) log(`[${job.id}] ${modelLine(job, spec.role)}`);
     const batch = await runAgentSpecs(repoRoot, job, specs, deps);
     for (const note of batch.notes) log(`[${job.id}] ${note}`);
@@ -852,6 +882,9 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
       error: `Review requested changes in the final round (${round}/${maxRounds}): ${changed.map((v) => `${v.role} in ${v.rel}`).join(', ')}`,
     });
   }
+  job.sentBack = changed
+    .map((v) => `The ${v.role} asked for changes: ${firstFinding(path.join(dir, v.rel)) || 'see its review.'} Details: .ds-factory/jobs/${job.id}/${v.rel}`)
+    .join(' ');
   job.round = round + 1;
   transition(repoRoot, job, 'build');
 }

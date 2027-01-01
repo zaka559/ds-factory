@@ -142,6 +142,29 @@ test('gate: a missing browser stops the job and costs no round', async () => {
   }, { dev: true });
 });
 
+test('gate: a check that cannot work on this computer goes to the person, and a retry repeats only the check', async () => {
+  const log: string[] = [];
+  await withRepo(async (repo, env) => {
+    const says = path.join(process.env.FAKE_FACTORY_DIR!, 'says.txt');
+    write(path.join(repo, 'check-own.mjs'), "import fs from 'node:fs';\nconst f = `${process.env.FAKE_FACTORY_DIR}/says.txt`;\nif (fs.existsSync(f)) { console.error(fs.readFileSync(f, 'utf8')); process.exit(1); }\n");
+    commitAll(repo, 'chore: check');
+    const id = brief(repo, env);
+    await toSpec(repo, id);
+    write(says, 'npm error code EALLOWSCRIPTS\nnpm error --allow-scripts is not supported here\n');
+    const calls: AgentRequest[] = [];
+    await runFactory(repo, { jobQuery: id, log: (line) => log.push(line), deps: { runAgent: agent({}, calls) } });
+    let job = loadJob(repo, id);
+    assert.deepEqual([job.stage, job.reason, job.resumeStage, job.round], ['needs-human', 'check-cannot-run', 'gate', 1]);
+    assert.match(stageHint(job).join('\n'), /EALLOWSCRIPTS; npm error --allow-scripts is not supported here.*no builder can correct it.*only the check is repeated/);
+    assert.ok(log.some((line) => /gate round 1: FAIL .*EALLOWSCRIPTS/.test(line)), 'the log says why');
+    fs.rmSync(says);
+    await retryJob(repo, id);
+    job = await drive(repo, id, agent({}, calls));
+    assert.equal(job.stage, 'done', job.error);
+    assert.equal(calls.filter((c) => c.role === 'builder').length, 1);
+  }, { checks: ['node check-own.mjs'] });
+});
+
 test('delivery: new files of the person do not stop it, but one with the same name does, and it is kept', async () => {
   await withRepo(async (repo, env) => {
     const id = brief(repo, env);
@@ -190,10 +213,13 @@ test('dashboard: answer a question, and drop a job', async () => {
       assert.equal((await post(id, 'reply', { message: 'Euro' })).status, 200);
       assert.equal(loadJob(repo, id).stage, 'intake');
       assert.match(fs.readFileSync(path.join(jobDir(repo, id), 'reply-1.md'), 'utf8'), /Euro/);
+      const last = (): unknown[] => [loadJob(repo, id).lastDecision?.did, loadJob(repo, id).lastDecision?.note, loadJob(repo, id).lastDecision?.via];
+      assert.deepEqual(last(), ['answered the questions', 'Euro', 'dashboard']);
       await drive(repo, id);
       assert.equal((await post(id, 'reject')).status, 409, 'a reason is needed');
       assert.equal((await post(id, 'reject', { message: 'changed my mind' })).status, 200);
       assert.deepEqual([loadJob(repo, id).stage, loadJob(repo, id).reason], ['rejected', 'changed my mind']);
+      assert.deepEqual(last(), ['dropped the job', 'changed my mind', 'dashboard']);
       assert.equal((await post(id, 'stop')).status, 409, 'nothing runs');
     });
   });
@@ -214,6 +240,7 @@ test('stop: the run ends with everything that it started, and the job can go on'
     await ended;
     const job = loadJob(repo, id);
     assert.deepEqual([job.stage, job.reason, job.resumeStage], ['needs-human', 'stopped', 'intake']);
+    assert.equal(job.lastDecision?.did, 'stopped the job');
     await retryJob(repo, id);
     assert.equal((await drive(repo, id)).stage, 'plan-review');
   });

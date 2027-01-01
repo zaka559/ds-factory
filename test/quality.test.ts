@@ -13,7 +13,7 @@ import { loadConfig } from '../src/core/config.js';
 import { missingReferenceNotes, parseArtwork, parseDirections, parseEffect, parseIcons } from '../src/core/contracts.js';
 import { criticText } from '../src/core/directions.js';
 import { detectIconSet, loadIcons } from '../src/core/icons.js';
-import { jobDir, loadJob } from '../src/core/jobs.js';
+import { jobDir, loadJob, saveJob } from '../src/core/jobs.js';
 import { startPictureServer } from '../src/core/pictureServer.js';
 import { startDashboard } from '../src/dashboard/server.js';
 import { defaultAnswers, renderConfig } from '../src/setup/render.js';
@@ -422,6 +422,10 @@ test('command line and dashboard: add a picture and pick a direction', async () 
     assert.match(out.join('\n'), /hero-figure \(1200x1400\): A raccoon that sprints - missing/);
     assert.equal(await cli('status', id), 0);
     assert.match(out.join('\n'), /icons: Lucide\n {2}effect: behind the headline on \/ - warm amber/);
+    assert.doesNotMatch(out.join('\n'), /all steps are counted/, 'no tokens were reported');
+    saveJob(repo, { ...loadJob(repo, id), metrics: [{ ...loadJob(repo, id).metrics[0], tokens: 2_363_900 }] });
+    assert.equal(await cli('status', id), 0);
+    assert.match(out.join('\n'), /tokens: 2,363,900\n {4}Every step sends the conversation again, and all steps are counted here/);
     const h = await startDashboard(repo, 0, { token: 'secret' });
     try {
       const base = `http://127.0.0.1:${h.port}/api/jobs/${id}`;

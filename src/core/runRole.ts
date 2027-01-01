@@ -30,6 +30,8 @@ export interface RoleSpec {
   round?: number;
   outputHint?: string;
   sessionId?: string;
+  /** Why this role works again, in one line for the chat that leads the job. */
+  again?: string;
   /** Why the previous attempt was refused, shown to the next one. */
   refused?: string;
   /** Only the output file was invalid. With a session to resume, the agent corrects the file instead of starting over. */
@@ -276,7 +278,7 @@ export async function runAgentSpecs(
         ...(resolved.sessionCommand ? { sessionCommand: resolved.sessionCommand } : {}),
         ...(resolved.mode === 'session' ? { openChat: resolved.openChat, handoff } : {}),
         ...(resolved.mode === 'session' && !resolved.sessionCommand
-          ? { lead: { jobId: job.id, cwd: repoRoot, extraArgs: resolved.extraArgs, ...(designTask ? { progress: noteFile(jobDir, designTask) } : {}) } }
+          ? { lead: { jobId: job.id, cwd: repoRoot, extraArgs: resolved.extraArgs, ...(designTask ? { progress: noteFile(jobDir, designTask) } : {}), ...(spec.again ? { again: spec.again } : {}) } }
           : {}),
         ...(spec.sessionId ? { sessionId: spec.sessionId } : {}),
         timeoutMs: agentTimeoutMs(resolved.mode),

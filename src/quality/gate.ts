@@ -5,7 +5,7 @@ import { verifyDesignApprovals } from '../core/approvals.js';
 import { parsePlan } from '../core/contracts.js';
 import { currentBranch, git, gitOut, hasNewCommits, headSha, worktreeClean } from '../core/git.js';
 import { writeFileAtomic } from '../core/fs.js';
-import { runCommandList, startDevServer, type CommandResult } from './checks.js';
+import { cannotRunHere, failureLine, runCommandList, startDevServer, type CommandResult } from './checks.js';
 import { DEFAULT_VIEWPORTS, type BrowserRunner } from './browser.js';
 import { playwrightBrowserRunner } from './browser.js';
 import { findFreePort } from './port.js';
@@ -47,6 +47,9 @@ interface GateReport {
   reportPath: string;
   markdown: string;
 }
+
+/** Start of a reason that only the person can remove. */
+export const CANNOT_RUN = 'cannot-run: ';
 
 export function isProtectedPath(rel: string): boolean {
   // Case-insensitive: on Windows and macOS "agents.md" replaces "AGENTS.md".
@@ -210,10 +213,10 @@ export async function runGate(args: { repoRoot: string; job: Job; jobDir: string
     const all = [...project.setup, ...project.checks];
     const res = await runCommandList(projectDir, all, deps.checkTimeoutMs ?? 300_000);
     commands.push(...res.results);
-    for (const c of res.results) {
-      if (!c.ok) {
-        reasons.push(`check-failed: \`${c.command}\` exited ${c.code ?? 'none'}${c.timedOut ? ' (timed out)' : ''}`);
-      }
+    for (const [i, c] of res.results.entries()) {
+      if (c.ok) continue;
+      const why = failureLine(c);
+      reasons.push(`${cannotRunHere(c, i < project.setup.length) ? CANNOT_RUN : 'check-failed: '}\`${c.command}\` exited ${c.code ?? 'none'}${c.timedOut ? ' (timed out)' : ''}${why ? `: ${why}` : ''}`);
     }
     // What passed must be what is committed. Untracked build output is fine.
     try {

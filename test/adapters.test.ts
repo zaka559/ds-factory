@@ -7,7 +7,7 @@ import { parseOpencodeOutput, runOpencode } from '../src/adapters/opencode.js';
 import { parseClaudeOutput, runClaude } from '../src/adapters/claude.js';
 import { runAgent, AgentProcessError, AgentTimeoutError } from '../src/adapters/index.js';
 import { runShellLine, spawnCommand } from '../src/adapters/process.js';
-import { runCommandList } from '../src/quality/checks.js';
+import { cannotRunHere, failureLine, runCommandList } from '../src/quality/checks.js';
 import { createTestEnv, FIXTURES_DIR } from './helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -272,6 +272,23 @@ test('adapters: timeout kills the process tree and throws AgentTimeoutError', as
   } finally {
     env.cleanup();
   }
+});
+
+test('checks: what this computer causes is told apart from what a builder can correct', () => {
+  const ran = (command: string, stderr: string, over = {}) => ({ command, ok: false, code: 1, timedOut: false, stdout: '', stderr, ...over });
+  const npm = (code: string) => ran('npm install', `npm error code ${code}\nnpm error something\n`);
+  for (const code of ['EALLOWSCRIPTS', 'E401', 'ENOTFOUND', 'ENOSPC', 'EPERM']) assert.equal(cannotRunHere(npm(code), true), true, code);
+  for (const code of ['E404', 'ETARGET', 'ERESOLVE', 'EUSAGE', 'ELIFECYCLE']) assert.equal(cannotRunHere(npm(code), true), false, `${code} can come from package.json`);
+  assert.equal(cannotRunHere(ran('pnpm install', 'getaddrinfo ENOTFOUND registry.npmjs.org'), true), true);
+  assert.equal(cannotRunHere(ran('npm test', 'Error: getaddrinfo ENOTFOUND api.example.com'), false), false, 'a test of the app may say that too');
+  assert.equal(cannotRunHere(ran('pnpm install', "'pnpm' is not recognized as an internal or external command"), true), true);
+  assert.equal(cannotRunHere(ran('make check', '/bin/sh: 1: make: not found'), false), true);
+  assert.equal(cannotRunHere(ran('npm run lint', "'eslint' is not recognized as an internal or external command"), false), false, 'the builder can install it');
+  assert.equal(cannotRunHere(ran('npm install', 'npm error code ENOTFOUND', { timedOut: true }), true), false);
+
+  assert.equal(failureLine({ stdout: 'ok 1\nok 2', stderr: '\u001b[31mnpm error code EALLOWSCRIPTS\u001b[0m\nnpm error not supported\nnpm error A complete log of this run can be found in: x.log' }), 'npm error code EALLOWSCRIPTS; npm error not supported');
+  assert.equal(failureLine({ stdout: 'one\ntwo', stderr: '' }), 'two');
+  assert.equal(failureLine({ stdout: '', stderr: '' }), '');
 });
 
 test('project commands: the options of the npx that started ds-factory do not reach them, and a registry does', async () => {

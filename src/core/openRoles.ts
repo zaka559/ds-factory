@@ -17,8 +17,10 @@ export interface OpenRole {
   outputBefore: number;
   /** Where a helper leaves its notes when the task is too long for one memory. */
   progress?: string;
+  /** Why this role works again, in one line for the chat. */
+  again?: string;
   startedAt: number;
-  /** How many helpers got this role. */
+  /** How often a chat got the text for this role. Whether it started a helper cannot be seen. */
   handedOut: number;
   handedOutAt?: number;
   /** The chat that leads, as its harness names it. */
@@ -32,6 +34,8 @@ interface LeadChat {
   id?: string;
   at: number;
   full: boolean;
+  /** Time of the last decision of the person that it heard about. */
+  told?: string;
   /** When it gave the job to a new chat. */
   moved?: number;
   /** The command that reaches an OpenCode chat. Claude Code has no such way, so its chat waits with "next --wait". */

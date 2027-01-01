@@ -286,7 +286,9 @@ export const PAGE = String.raw`<!doctype html>
 <div class="toast" id="toast" role="status" popover="manual"></div>
 <script>
 'use strict';
-const TOKEN = new URLSearchParams(location.search).get('token') || '';
+// Kept in this browser, so that the address without the token, which a chat may show, works here too.
+const TOKEN = new URLSearchParams(location.search).get('token') || localStorage.getItem('ds-factory-token') || '';
+if (TOKEN) localStorage.setItem('ds-factory-token', TOKEN);
 const STAGES = { intake: 'Reading the brief', plan: 'Planning', design: 'Designing', spec: 'Writing the spec', build: 'Building', gate: 'Running checks', review: 'In review', approve: 'Final approval', delivering: 'Delivering' };
 /** The columns of the board. A stopped job stays in the column where it stopped. */
 const COLUMNS = ['Plan', 'Design', 'Build', 'Done'];
@@ -320,6 +322,7 @@ const REASONS = {
   'approval-invalid': 'The approved plan or design changed after you approved it.',
   'approver-escalated': 'The approver agent wants your decision.',
   'ds-designer': 'ds-designer could not work, so the design cannot be checked.',
+  'check-cannot-run': 'A check cannot work on this computer, and no builder can change that. Remove the cause, then try again.',
   'max-rounds': 'The work did not pass its checks in the allowed number of rounds.',
   'page-problems': 'The pages still have mistakes after two corrections.',
   'plan-invalid': 'The plan is not valid.',
@@ -378,6 +381,7 @@ async function api(url, options = {}) {
   if (options.method === 'POST') { headers['content-type'] = 'application/json'; headers['x-ds-factory-token'] = TOKEN; }
   const res = await fetch(url, { ...options, headers });
   const data = await res.json().catch(() => ({ error: 'The dashboard server sent an unreadable answer.' }));
+  if (res.status === 403 && /token/.test(data.error)) throw new Error('This browser may only look. To decide here, open the whole address that "npx ds-factory dashboard" shows in its window.');
   if (!res.ok) throw new Error(data.error || 'Request failed: ' + res.status);
   return data;
 }

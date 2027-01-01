@@ -66,6 +66,7 @@ function archiveRounds(dir: string, job: Job, archiveDir: string): void {
     fs.renameSync(path.join(dir, entry), path.join(archiveDir, entry));
   }
   job.round = 1;
+  delete job.sentBack;
   delete job.reviews;
   delete job.gatedSha;
   delete job.syncedSha;
@@ -81,6 +82,11 @@ function finish(repoRoot: string, job: Job, prev: Stage, next: Stage): void {
   delete job.resumeStage;
   saveJob(repoRoot, job);
   syncGithubLabels(repoRoot, job, prev);
+}
+
+/** For the chat that leads the job, which may hear of a decision only when it goes on. */
+function remember(job: Job, did: string, via: DecidedIn | undefined, note = '', at = new Date().toISOString()): void {
+  job.lastDecision = { did, via: via ?? (currentChat() ? 'chat' : 'terminal'), at, ...(note.trim() ? { note: note.trim() } : {}) };
 }
 
 function ghComment(repoRoot: string, job: Job, body: string): void {
@@ -133,7 +139,10 @@ export async function approveJob(cwd: string, query: string, opts: ApproveOption
     if (via !== 'dashboard' && onlyDashboardApproves(repoRoot, job)) {
       throw new Error(`Cannot approve here: this project takes approvals only in the dashboard (approvals: dashboard in .ds-factory/config.yaml). The person opens it with "ds-factory dashboard".`);
     }
-    const decided = (what: string): void => void (job.decisions = [...(job.decisions ?? []), { what, via, at: time }]);
+    const decided = (what: string, did = `approved ${what}`): void => {
+      job.decisions = [...(job.decisions ?? []), { what, via, at: time }];
+      remember(job, did, via, note, time);
+    };
 
     if (job.stage === 'plan-review') {
       const planFile = path.join(dir, 'plan.md');
@@ -176,7 +185,7 @@ export async function approveJob(cwd: string, query: string, opts: ApproveOption
       if (!picked) throw new Error(`Pick one direction: ds-factory approve ${job.id} --pick ${DIRECTION_IDS.join('|')}`);
       job.direction = { ...picked, ...(note ? { note } : {}) };
       delete job.critic;
-      decided(`direction ${picked.id}`);
+      decided(`direction ${picked.id}`, `picked direction ${picked.id} (${picked.name})`);
       finish(repoRoot, job, job.stage, 'design');
       ghComment(repoRoot, job, `ds-factory direction ${picked.id} (${picked.name}) was picked locally. The designer finishes it now.`);
       return { job, message: `Picked direction ${picked.id} (${picked.name}) for ${job.id}. Run "ds-factory run" to finish the design.${missingPictures(repoRoot, job, dir)}` };
@@ -260,7 +269,7 @@ function setType(job: Job, type: JobType): void {
 }
 
 /** Request changes on the plan, the current design task or the finished work. A new job type needs a new plan. */
-export async function requestChanges(cwd: string, query: string, message: string, type?: JobType): Promise<ActionResult> {
+export async function requestChanges(cwd: string, query: string, message: string, type?: JobType, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -275,6 +284,7 @@ export async function requestChanges(cwd: string, query: string, message: string
       const change = type && type !== old ? `- Human changed the job type from ${old} to ${type}, so the plan must be written again for that type\n` : '';
       writeFileAtomic(path.join(dir, name), `## Summary\n- Human requested changes to the plan\n${change}\n${message.trim()}\n`);
       if (type) setType(job, type);
+      remember(job, change ? `changed the type of the job to ${type}, so the plan is written again` : 'asked for changes to the plan', via, message);
       const prev = job.stage;
       delete job.planHash;
       finish(repoRoot, job, prev, 'plan');
@@ -284,9 +294,11 @@ export async function requestChanges(cwd: string, query: string, message: string
       const folder = path.join(dir, 'design', DIRECTIONS);
       const { name } = nextNumbered(folder, 'feedback');
       writeFileAtomic(path.join(folder, name), `## Summary\n- Human wants other directions\n\n${message.trim()}\n`);
+      remember(job, 'asked for other directions', via, message);
       finish(repoRoot, job, job.stage, 'design');
       return { job, message: `Recorded ${name} for ${job.id}. The designer makes three new directions on the next "ds-factory run".` };
     }
+    if (job.stage === 'final-review') remember(job, 'asked for changes to the finished work', via, message);
     if (job.stage === 'final-review') return backToBuild(repoRoot, job, dir, 'Human looked at the finished work and wants changes', message);
     const tasks = tasksOf(dir, job);
     const task = tasks[job.taskIndex];
@@ -296,6 +308,7 @@ export async function requestChanges(cwd: string, query: string, message: string
     const { name } = nextNumbered(taskDir, 'feedback');
     writeFileAtomic(path.join(taskDir, name), `## Summary\n- Human requested changes to design task ${task.id}\n\n${message.trim()}\n`);
     delete job.critic; // it checks the changed design again
+    remember(job, `asked for changes to design ${task.id}`, via, message);
     const prev = job.stage;
     finish(repoRoot, job, prev, 'design');
     return {
@@ -319,7 +332,7 @@ function backToBuild(repoRoot: string, job: Job, dir: string, why: string, messa
 }
 
 /** Human feedback on a needs-human job: back to build with a fresh round budget. */
-export async function feedbackJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+export async function feedbackJob(cwd: string, query: string, message: string, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -332,6 +345,7 @@ export async function feedbackJob(cwd: string, query: string, message: string): 
         `Cannot send feedback: the ${jobType(job) === 'develop' ? 'plan of ' + job.id + ' is not approved' : 'design of ' + job.id + ' is not signed off'}, so there is nothing to rebuild. Use "ds-factory ${job.resumeStage ? 'retry' : 'redesign'}" instead.`,
       );
     }
+    remember(job, 'sent the job back to the builder', via, message);
     return backToBuild(repoRoot, job, dir, 'Human feedback on needs-human job', message);
   });
 }
@@ -355,7 +369,7 @@ export async function addArtwork(cwd: string, query: string, name: string, data:
 }
 
 /** Retry an agent/infra failure or resume delivery without spending a round. */
-export async function retryJob(cwd: string, query: string): Promise<ActionResult> {
+export async function retryJob(cwd: string, query: string, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -369,6 +383,7 @@ export async function retryJob(cwd: string, query: string): Promise<ActionResult
     }
     const stage = job.resumeStage;
     const prev = job.stage;
+    remember(job, `said to try again, from "${stage}" on`, via);
     finish(repoRoot, job, prev, stage);
     ghComment(repoRoot, job, `ds-factory human retry requested; resuming at "${stage}" without spending a round.`);
     return { job, message: `Job ${job.id} resumes at "${stage}" without spending a round. Run "ds-factory run".` };
@@ -376,7 +391,7 @@ export async function retryJob(cwd: string, query: string): Promise<ActionResult
 }
 
 /** Archive design, spec and plan; clear approvals and rounds; return to plan. */
-export async function redesignJob(cwd: string, query: string, message: string, type?: JobType): Promise<ActionResult> {
+export async function redesignJob(cwd: string, query: string, message: string, type?: JobType, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -406,6 +421,7 @@ export async function redesignJob(cwd: string, query: string, message: string, t
     job.taskIndex = 0;
     archiveRounds(dir, job, archiveDir);
     delete job.builderSessionId; // its context is the old design
+    remember(job, 'asked for a new plan and design', via, message);
     const prev = job.stage;
     finish(repoRoot, job, prev, 'plan');
     ghComment(repoRoot, job, `ds-factory human requested a redesign. Approvals were cleared and the job returns to planning.`);
@@ -417,7 +433,7 @@ export async function redesignJob(cwd: string, query: string, message: string, t
 }
 
 /** Reject a waiting job: close PR, delete branch + worktree, keep the job folder. */
-export async function rejectJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+export async function rejectJob(cwd: string, query: string, message: string, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -432,6 +448,7 @@ export async function rejectJob(cwd: string, query: string, message: string): Pr
     const prev = job.stage;
     job.stage = 'rejected';
     job.reason = message.trim();
+    remember(job, 'dropped the job', via, message);
     delete job.question;
     delete job.questionAt;
     delete job.questionMarker;
@@ -448,7 +465,7 @@ export async function rejectJob(cwd: string, query: string, message: string): Pr
 }
 
 /** End the run that works on this job now. What the agents saved stays, and a retry goes on from there. */
-export async function stopJob(cwd: string, query: string): Promise<ActionResult> {
+export async function stopJob(cwd: string, query: string, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -464,6 +481,7 @@ export async function stopJob(cwd: string, query: string): Promise<ActionResult>
     // It may have reached a decision of the person in the last moment.
     if (!RUNNABLE_STAGES.includes(job.stage)) return { job, message: `The run of ${job.id} has ended.` };
     const prev = job.stage;
+    remember(job, 'stopped the job', via);
     finish(repoRoot, job, prev, 'needs-human');
     job.reason = 'stopped';
     job.resumeStage = prev;
@@ -474,7 +492,7 @@ export async function stopJob(cwd: string, query: string): Promise<ActionResult>
 }
 
 /** Answer a local needs-info question: back to intake, no round spent. */
-export async function replyJob(cwd: string, query: string, message: string): Promise<ActionResult> {
+export async function replyJob(cwd: string, query: string, message: string, via?: DecidedIn): Promise<ActionResult> {
   const repoRoot = rootOf(cwd);
   const target = resolveJob(repoRoot, query);
   const dir = jobDir(repoRoot, target.id);
@@ -487,6 +505,7 @@ export async function replyJob(cwd: string, query: string, message: string): Pro
     delete job.question;
     delete job.questionAt;
     delete job.questionMarker;
+    remember(job, 'answered the questions', via, message);
     const prev = job.stage;
     finish(repoRoot, job, prev, 'intake');
     return { job, message: `Reply saved as ${name}. Job ${job.id} returns to intake. Run "ds-factory run".` };

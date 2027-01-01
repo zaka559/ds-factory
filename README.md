@@ -149,6 +149,7 @@ Run "npx ds-factory next" and do what it prints.
    - OpenCode: ds-factory sends one message to the chat. This works for a chat on the OpenCode background server, the one that `opencode api` talks to.
    - **Approve only** and **Send only** save your answer and start nothing. A picture that you add is saved for the next design step, and the chat does not need to know.
    - If a chat does not go on, the dashboard says so. Then write "go on" in it.
+   - The chat hears what you decided in the dashboard or in a terminal, with your note. When a role works a second time, the chat also hears what the check, the critic or a reviewer found.
 3. When the chat is full, it gives the job to a new chat (see below). Nothing is lost: `docs/handoff-current.md` says where the job stands, and what you decided and said.
 
 You can also start with `npx ds-factory run` in a terminal or with **Run** in the dashboard. Then ds-factory opens the chat window for you, or shows the line to paste.
@@ -190,8 +191,8 @@ Helpers keep the chat small, and no helper reviews its own work. The two reviews
 - **Activity** says where each approval came from: this dashboard, a terminal, or a chat with an agent.
 - **Run**, **Approve and run**, **Send and run** and **Try again** start the agents, which may use paid models. **Approve only** and **Send only** do not.
 - One job runs at a time. Closing the dashboard does not stop a run. Its output is in `.ds-factory/jobs/<job>/logs/run-*.log`.
-- Actions need the private link that the command prints.
-- **Tokens** shows what each agent used, and `npx ds-factory status <job>` shows the total. In chat mode, ds-factory reads this from the files of Claude Code or from the OpenCode server. The chat that leads the job and the last answer of each helper are not counted.
+- Actions need the private link that the command prints. Your browser keeps it, so later the plain address, which chats and `status` name while the dashboard runs, works there too.
+- **Tokens** shows what each agent used, and `npx ds-factory status <job>` shows the total. Every step of an agent sends its whole conversation again, and all steps are counted. A chat shows only the size of its last step, so its number is much smaller. In chat mode, ds-factory reads this from the files of Claude Code or from the OpenCode server. The chat that leads the job and the last answer of each helper are not counted.
 - The cost is what the harness reported and can be lower than your bill.
 
 ## Designs with ds-designer
@@ -355,7 +356,7 @@ npx ds-factory status <job>
 - Setup, checks and the dev server run inside `project.root`. The gate fails if a check rewrites tracked files (for example `lint --fix`): commit the result instead.
 - Only the commit that passed gate and review is delivered. If the job branch moves later it is gated and reviewed again; if the base branch moved, it is merged into the job branch and re-gated first.
 - Agents that ds-factory starts itself (`cli` mode) and project commands run with `DS_FACTORY_AGENT=1`; the CLI refuses human decisions there. Chats and their helpers (`session` mode) do not have this mark. All of this, and `approvals: dashboard` too, prevents mistakes and is not a sandbox: agents run as your user.
-- `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign` (`feedback` needs a signed-off design, or an approved plan in a `develop` job). Delivery/resume issue => fix cause, then `retry`. `token-limit` and `stopped` => `retry` to go on. `no-start-command` and `browser-unavailable` => follow the message, then `retry`. `usage-limit` => wait or change your plan, then `retry`.
+- `approval-invalid` => `redesign`. `max-rounds` / approver escalate => `feedback` or `redesign` (`feedback` needs a signed-off design, or an approved plan in a `develop` job). Delivery/resume issue => fix cause, then `retry`. `token-limit` and `stopped` => `retry` to go on. `no-start-command` and `browser-unavailable` => follow the message, then `retry`. `check-cannot-run` => a check failed because of this computer, such as its npm settings, network or login, so no builder gets it: remove the cause, then `retry` repeats only the check. `usage-limit` => wait or change your plan, then `retry`.
 - Local delivery needs a checkout on `base_branch` without uncommitted changes. New files that git does not know yet do not matter, unless the job adds a file with the same name. GitHub delivery needs your own git author, `origin` and `gh auth login`; jobs are refused until all three are ready.
 
 ## Dev

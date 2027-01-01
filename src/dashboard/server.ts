@@ -18,6 +18,7 @@ import { criticText, DIRECTIONS } from '../core/directions.js';
 import { pagesOf, serveDesign, usesDsDesigner, type LiveDesign } from '../core/dsDesigner.js';
 import { missingPhotos } from '../core/stageHint.js';
 import { addArtwork, approveJob, feedbackJob, rejectJob, replyJob, requestChanges, retryJob, stopJob } from '../commands/actions.js';
+import { noteDashboard } from '../core/dashboardAddress.js';
 import { PAGE } from './page.js';
 
 /** The bullets under "## Summary" of a document that an agent wrote. */
@@ -385,14 +386,14 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
               result = await approveJob(repoRoot, id, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), approver: 'dashboard', via: 'dashboard' });
             } else if (action === 'request-changes') {
               const type = body.type === undefined ? undefined : parseJobType(body.type);
-              result = await requestChanges(repoRoot, id, typeof body.message === 'string' ? body.message : '', type);
+              result = await requestChanges(repoRoot, id, typeof body.message === 'string' ? body.message : '', type, 'dashboard');
             } else if (action === 'feedback' || action === 'reply' || action === 'reject') {
               const send = { feedback: feedbackJob, reply: replyJob, reject: rejectJob }[action];
-              result = await send(repoRoot, id, typeof body.message === 'string' ? body.message : '');
+              result = await send(repoRoot, id, typeof body.message === 'string' ? body.message : '', 'dashboard');
             } else if (action === 'stop') {
-              result = await stopJob(repoRoot, id);
+              result = await stopJob(repoRoot, id, 'dashboard');
             } else if (action === 'retry') {
-              result = await retryJob(repoRoot, id);
+              result = await retryJob(repoRoot, id, 'dashboard');
             } else {
               result = { job: loadJob(repoRoot, id), message: '' };
             }
@@ -473,12 +474,14 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
       resolve();
     });
   });
+  const forget = noteDashboard(repoRoot, boundPort);
 
   return {
     url: `http://127.0.0.1:${boundPort}/?token=${token}`,
     port: boundPort,
     token,
     close: async () => {
+      forget();
       await Promise.allSettled([...live.values()].map(async (view) => (await view).close()));
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     },

@@ -9,15 +9,16 @@ export function missingPhotos(job: Job): string[] {
   return [...new Set(all.flatMap(([, names]) => names))].filter((name) => !job.ownArtwork?.includes(name.split(' (')[0]));
 }
 
-/** What the person can do now. */
-export function stageHint(job: Job): string[] {
+/** What the person can do now. `dashboard` is its address when it is running. */
+export function stageHint(job: Job, dashboard?: string): string[] {
+  const live = `"Open live" in the dashboard${dashboard ? `, which is running: ${dashboard}` : ''}`;
   const lines: string[] = [];
   const photos = ['design-review', 'final-review', 'done'].includes(job.stage) ? missingPhotos(job) : [];
   if (photos.length) lines.push(`Photos still missing (a placeholder is shown): ${photos.join(', ')}`);
   switch (job.stage) {
     case 'direction-review':
       lines.push(`Compare the three directions: .ds-factory/jobs/${job.id}/design/directions/`);
-      if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design/directions"  OR  "Open live" in the dashboard`);
+      if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design/directions"  OR  ${live}`);
       lines.push(`Next: ds-factory approve ${job.id} --pick A  (or B, C)  OR  ds-factory request-changes ${job.id} -m "..."`);
       break;
     case 'plan-review':
@@ -26,7 +27,7 @@ export function stageHint(job: Job): string[] {
       break;
     case 'design-review':
       lines.push(`Review design for current task ${job.taskIndex + 1}: .ds-factory/jobs/${job.id}/design/`);
-      if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design"  OR  "Open live" in the dashboard`);
+      if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design"  OR  ${live}`);
       lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
       break;
     case 'final-review':

@@ -23,6 +23,7 @@ import {
   stopJob,
 } from './commands/actions.js';
 import { startDashboard } from './dashboard/server.js';
+import { dashboardAddress } from './core/dashboardAddress.js';
 import { writeHandoff } from './commands/handoff.js';
 import { nextStep } from './commands/next.js';
 import { addChatNote } from './core/messages.js';
@@ -197,7 +198,7 @@ function artworkLines(repoRoot: string, job: Job): string[] {
   );
 }
 
-function printStatus(repoRoot: string, job: Job): string[] {
+function printStatus(repoRoot: string, job: Job, dashboard?: string): string[] {
   const lines: string[] = [];
   lines.push(`${job.id} — ${job.title}`);
   lines.push(`  stage: ${job.stage} (round ${job.round})`);
@@ -231,9 +232,10 @@ function printStatus(repoRoot: string, job: Job): string[] {
     const cost = job.metrics.reduce((a, m) => a + (m.costUsd ?? 0), 0);
     const tokens = job.metrics.reduce((a, m) => a + (m.tokens ?? 0), 0);
     lines.push(`  agent calls: ${job.metrics.length}  total time: ${seconds}s${tokens > 0 ? `  tokens: ${tokens.toLocaleString('en-US')}` : ''}${cost > 0 ? `  reported cost: $${cost.toFixed(4)}` : ''}`);
+    if (tokens > 0) lines.push('    Every step sends the conversation again, and all steps are counted here. A chat shows only its last step, so its number is much smaller.');
   }
   lines.push('  hints:');
-  for (const hint of stageHint(job)) lines.push(`    - ${hint}`);
+  for (const hint of stageHint(job, dashboard)) lines.push(`    - ${hint}`);
   return lines;
 }
 
@@ -313,10 +315,11 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
           io.out('Nothing runnable.');
           return 0;
         }
+        const dashboard = await dashboardAddress(result.repoRoot);
         for (const entry of result.processed) {
           const job = loadJob(result.repoRoot, entry.jobId);
           io.out('');
-          for (const line of printStatus(result.repoRoot, job)) io.out(line);
+          for (const line of printStatus(result.repoRoot, job, dashboard)) io.out(line);
         }
         return 0;
       }
@@ -333,7 +336,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         if (query) {
           const job = resolveJob(root, query);
           if (json) io.out(JSON.stringify(job, null, 2));
-          else for (const line of printStatus(root, job)) io.out(line);
+          else for (const line of printStatus(root, job, await dashboardAddress(root))) io.out(line);
           return 0;
         }
         const jobs = listJobs(root);

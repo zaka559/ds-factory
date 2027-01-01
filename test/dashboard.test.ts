@@ -523,6 +523,19 @@ test('dashboard tokens: what each agent used, and runs that reported nothing', a
   });
 });
 
+test('dashboard address: without the token it works only in the browser that had the whole one', async (t) => {
+  await onPage(t, async ({ repo, ids: [a], url, page }) => {
+    saveJob(repo, { ...loadJob(repo, a), stage: 'plan-review' });
+    const plain = new URL('/', url).href;
+    const stop = async (): Promise<string> => page.evaluate(`post('${a}', 'stop', {}).then(() => 'done', (e) => e.message)`);
+    await page.goto(plain);
+    assert.match(await stop(), /This browser may only look\. To decide here, open the whole address/);
+    await page.goto(url);
+    await page.goto(plain);
+    assert.match(await stop(), /no run works on job/, 'the token was right');
+  });
+});
+
 test('dashboard run: without a stand-in, it starts a process with its own log', async () => {
   await withDashboard(async ({ repo, ids: [a], url }) => {
     saveJob(repo, { ...loadJob(repo, a), stage: 'plan' });

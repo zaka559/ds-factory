@@ -5,13 +5,14 @@ import { newOpencodeChat } from '../adapters/opencode.js';
 import type { ChatSize } from '../adapters/claudeChat.js';
 import { startRun, type StartRun } from '../core/background.js';
 import { chatLimit, onlyDashboardApproves, resolveRole } from '../core/config.js';
+import { dashboardAddress } from '../core/dashboardAddress.js';
 import { ensureDir } from '../core/fs.js';
 import { isGitRepo, repoRootOf } from '../core/git.js';
 import { jobDir, listJobs, loadJob, resolveJob } from '../core/jobs.js';
 import { isJobLocked, isRunActive } from '../core/lock.js';
 import { changedAt, isSaved, lastChat, LEAD_CHAT_MS, leadChat, openRoles, takeOverMessage, writeLeadChat, writeOpenRole, type OpenRole } from '../core/openRoles.js';
 import { stageHint } from '../core/stageHint.js';
-import { RUNNABLE_STAGES, TERMINAL_STAGES, type Job } from '../core/types.js';
+import { RUNNABLE_STAGES, TERMINAL_STAGES, type Job, type PersonDecision } from '../core/types.js';
 import { writeHandoff } from './handoff.js';
 
 /** Shorter than the time that a harness gives one command. */
@@ -26,8 +27,10 @@ const HOLD_LIMIT_MS = LEAD_CHAT_MS - 60_000;
 const SIZE_MS = 60_000;
 /** Another job is running when the run does not get to this one. */
 const OTHER_JOB_MS = 10_000;
-/** Helpers that end without a file or a note, before the person hears about it. */
-const MAX_HELPERS = 3;
+/** How often a role is handed out without a file or a note, before the person hears about it. */
+const MAX_HANDOUTS = 3;
+/** The rest of a long note is in the job folder. */
+const MAX_NOTE = 500;
 
 interface NextDeps {
   startRun?: StartRun;
@@ -48,7 +51,7 @@ interface NextDeps {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const count = (n: number): string => n.toLocaleString('en-US');
 /** The chat has no other way to find the command than npx. */
-const hints = (job: Job): string[] => stageHint(job).map((line) => `- ${line.replace(/(?<!npx )\bds-factory (?=[a-z])/g, 'npx ds-factory ')}`);
+const hints = (job: Job, dashboard?: string): string[] => stageHint(job, dashboard).map((line) => `- ${line.replace(/(?<!npx )\bds-factory (?=[a-z])/g, 'npx ds-factory ')}`);
 const again = (job: Job): string => `npx ds-factory next ${job.id}`;
 
 /** A new chat starts with its own instructions and tools, so it only helps when this one has grown well beyond that. */
@@ -68,6 +71,13 @@ function fullLines(job: Job, size: ChatSize, limit: number): string[] {
   ];
 }
 
+const WHERE = { dashboard: 'in the dashboard', terminal: 'in a terminal', chat: 'in a chat' };
+
+function decisionLines({ did, note, via }: PersonDecision): string[] {
+  const said = note?.replace(/\s+/g, ' ') ?? '';
+  return [`The person ${did} ${WHERE[via]}.`, ...(said ? [`Their note: "${said.length > MAX_NOTE ? `${said.slice(0, MAX_NOTE)}... (shortened)` : said}"`] : [])];
+}
+
 /** What the person does when nothing else can open the new chat. */
 const forceLines = (job: Job): string[] => [
   'Tell the person that this chat is full and that the job is saved. To go on, they open a new chat in this project and paste this line:',
@@ -80,9 +90,10 @@ const forceLines = (job: Job): string[] => [
 /** Saves where the job stands and starts the chat that goes on. */
 async function moveToNewChat(repoRoot: string, job: Job, logDir: string, chat: CurrentChat | undefined, opencode: string, deps: NextDeps): Promise<string[]> {
   const message = takeOverMessage(job.id);
+  const told = lastChat(logDir)?.told;
   const settings = resolveRole(job.config, 'planner');
   // Before the new chat starts, because that one writes its own name here.
-  writeLeadChat(logDir, { ...(chat ? { id: chat.id } : {}), at: Date.now(), full: true, moved: Date.now() });
+  writeLeadChat(logDir, { ...(chat ? { id: chat.id } : {}), at: Date.now(), full: true, moved: Date.now(), ...(told ? { told } : {}) });
   writeHandoff(repoRoot, job.id, undefined, [`In a new chat: ${message}`]);
   const title = `ds-factory: ${job.title}`.slice(0, 80);
   if (chat?.harness === 'opencode' && settings.openChat && (await newOpencodeChat(opencode, chat.id, title, message, repoRoot))) {
@@ -110,10 +121,14 @@ async function moveToNewChat(repoRoot: string, job: Job, logDir: string, chat: C
   return forceLines(job);
 }
 
+/** A role that works a second time looks the same as the first time, so the chat hears why. */
+const againLines = (roles: OpenRole[]): string[] => roles.flatMap((r) => r.again ?? []);
+
 function helperLines(job: Job, roles: OpenRole[]): string[] {
   const one = roles.length === 1;
   return [
     `Job ${job.id}: ${roles.map((r) => r.role).join(' and ')} ${one ? 'is' : 'are'} next.`,
+    ...againLines(roles),
     '',
     `1. Start ${one ? 'one helper' : `${roles.length} helpers at the same time`} with an empty memory (Claude Code: the Agent tool, type general-purpose. OpenCode: a subagent, type general). ${one ? 'Its whole task is this line' : 'Each one gets one of these lines as its whole task'}:`,
     '',
@@ -130,6 +145,7 @@ function helperLines(job: Job, roles: OpenRole[]): string[] {
 function otherHarnessLines(job: Job, role: OpenRole): string[] {
   return [
     `Job ${job.id}: ${role.role} is next, and the config gives this role to ${role.harness}, which is not this chat.`,
+    ...againLines([role]),
     `Tell the person to open a new chat in ${role.harness} and to paste this line, then stop:`,
     '',
     `  Read ${role.instruction} and follow it exactly.`,
@@ -153,14 +169,14 @@ function goOnLines(job: Job, chat: CurrentChat | undefined): string[] {
 /** What the person is asked. A picture that they add does not change it. */
 const askedFor = (job: Job): string => [job.stage, job.taskIndex, job.question ?? ''].join();
 
-function personLines(repoRoot: string, job: Job, agent: boolean, chat: CurrentChat | undefined, measured: boolean): string[] {
+function personLines(repoRoot: string, job: Job, agent: boolean, chat: CurrentChat | undefined, measured: boolean, dashboard: string | undefined): string[] {
   if (TERMINAL_STAGES.includes(job.stage)) return [`Job ${job.id} is finished.`, ...hints(job), 'Tell the person in one or two lines, and stop.'];
   return [
     `Job ${job.id} waits for the person (${job.stage}).`,
-    ...hints(job),
+    ...hints(job, dashboard),
     ...(job.question && job.stage !== 'needs-human' ? [`- Question: ${job.question}`] : []),
     '',
-    'Tell the person in a few lines what to look at and what they can answer. The dashboard shows it best: npx ds-factory dashboard. Then stop and wait.',
+    `Tell the person in a few lines what to look at and what they can answer. The dashboard shows it best: ${dashboard ? `it is running at ${dashboard}` : 'npx ds-factory dashboard'}. Then stop and wait.`,
     agent
       ? 'You cannot run these commands. The person decides in the dashboard or in a terminal of their own.'
       : 'Never decide for the person. When they decide here, run exactly the command for what they said.',
@@ -207,7 +223,16 @@ export async function nextStep(cwd: string, query?: string, deps: NextDeps = {})
   if (chat && full && last?.id && last.id !== chat.id && leadChat(logDir)) return [`Another chat leads job ${job.id} now, and this one is full. Tell the person to go on there, and stop.`];
   if (deps.newChat) return moveToNewChat(repoRoot, job, logDir, chat, openCommand, deps);
   const began = Date.now();
-  writeLeadChat(logDir, { ...(chat ? { id: chat.id } : {}), at: began, full, ...(opencode ? { opencode } : {}) });
+  const told = last?.told;
+  writeLeadChat(logDir, { ...(chat ? { id: chat.id } : {}), at: began, full, ...(opencode ? { opencode } : {}), ...(told ? { told } : {}) });
+  /** Says a decision once, and first. In a chat an agent typed it, so the chat knows it already. */
+  const withDecision = (lines: string[]): string[] => {
+    const made = job.lastDecision;
+    const lead = lastChat(logDir);
+    if (!made || made.at === told) return lines;
+    if (lead?.at === began) writeLeadChat(logDir, { ...lead, told: made.at });
+    return made.via === 'chat' ? lines : [...decisionLines(made), '', ...lines];
+  };
 
   const wait = deps.wait === true && !full;
   /** With `wait`: what the person was asked when the waiting began. */
@@ -237,13 +262,13 @@ export async function nextStep(cwd: string, query?: string, deps: NextDeps = {})
           await sleep(HOLD_MS);
           continue;
         }
-        const lines = personLines(repoRoot, job, agent, chat, size !== undefined);
+        const lines = withDecision(personLines(repoRoot, job, agent, chat, size !== undefined, await dashboardAddress(repoRoot)));
         return full && !TERMINAL_STAGES.includes(job.stage) ? [...lines, '', ...fullLines(job, size!, limit)] : lines;
       }
       if (full) return fullLines(job, size!, limit);
-      if (ended) return [`The run of job ${job.id} stopped: ${ended.problem ?? 'without a reason'}`, 'Tell the person this, and stop.'];
+      if (ended) return withDecision([`The run of job ${job.id} stopped: ${ended.problem ?? 'without a reason'}`, 'Tell the person this, and stop.']);
       if (asked !== undefined) {
-        if (ran) return [`The run of job ${job.id} stopped before its next step.`, `Tell the person this. To go on, run: ${again(job)}`];
+        if (ran) return withDecision([`The run of job ${job.id} stopped before its next step.`, `Tell the person this. To go on, run: ${again(job)}`]);
         await sleep(HOLD_MS); // decided, but the person starts the agents: "Approve only"
         continue;
       }
@@ -269,32 +294,33 @@ export async function nextStep(cwd: string, query?: string, deps: NextDeps = {})
         seen = state;
         seenAt = Date.now();
       } else if (roles.length > 0 && Date.now() - seenAt >= SETTLE_MS) {
-        return full ? fullLines(job, size!, limit) : handOut(repoRoot, logDir, job, roles, chat);
+        return full ? fullLines(job, size!, limit) : withDecision(handOut(repoRoot, logDir, job, roles, chat));
       }
     }
     await sleep(300);
   }
+  if (asked !== undefined && RUNNABLE_STAGES.includes(job.stage)) return withDecision([`The agents of job ${job.id} were not started. When the person says to go on, run: ${again(job)}`]);
   if (asked !== undefined) return [`Job ${job.id} still waits for the person. Nothing was decided, so there is nothing to do. Do not wait again until the person writes here.`];
-  return [`Job ${job.id} is still working (${job.stage}). No helper is needed for this part.`, `Run again: ${again(job)}`];
+  return withDecision([`Job ${job.id} is still working (${job.stage}). No helper is needed for this part.`, `Run again: ${again(job)}`]);
 }
 
 function handOut(repoRoot: string, logDir: string, job: Job, roles: OpenRole[], chat: CurrentChat | undefined): string[] {
   const foreign = chat && roles.find((r) => !r.harness.toLowerCase().includes(chat.harness === 'claude' ? 'claude' : 'open'));
-  // A note is progress, so only helpers that left nothing count.
-  const stuck = roles.find((r) => r.handedOut >= MAX_HELPERS && changedAt(r.progress) <= (r.handedOutAt ?? 0));
+  // A note is progress, so only the times without one count.
+  const stuck = roles.find((r) => r.handedOut >= MAX_HANDOUTS && changedAt(r.progress) <= (r.handedOutAt ?? 0));
   for (const role of roles) {
     const handedOut = stuck ? 0 : changedAt(role.progress) > (role.handedOutAt ?? 0) ? 1 : role.handedOut + 1;
     writeOpenRole(logDir, { ...role, handedOut, handedOutAt: Date.now(), ...(chat ? { chat: chat.id } : {}) });
   }
   if (stuck) {
     return [
-      `${MAX_HELPERS} helpers ended without the file of ${stuck.role}: ${path.relative(repoRoot, stuck.output ?? stuck.instruction).replaceAll('\\', '/')}`,
-      'Tell the person what the last helper reported, and stop.',
+      `The task of the ${stuck.role} was handed out ${MAX_HANDOUTS} times, and its file is still not there: ${path.relative(repoRoot, stuck.output ?? stuck.instruction).replaceAll('\\', '/')}`,
+      'Tell the person this, and what the last helper reported if there was one. Then stop.',
       `To try once more, run: ${again(job)}`,
     ];
   }
   if (foreign) return otherHarnessLines(job, foreign);
   const later = roles.length === 1 && roles[0].handedOut > 0;
-  const note = later && changedAt(roles[0].progress) > (roles[0].handedOutAt ?? 0) ? 'The last helper stopped early and left a note. The next one goes on from there.' : 'The last helper ended without saving its file, so it is given to a new one.';
+  const note = later && changedAt(roles[0].progress) > (roles[0].handedOutAt ?? 0) ? 'A helper worked on this task, stopped early and left a note. The next one goes on from there.' : 'This task was handed out before, and its file is not there yet. If a helper still works on it, wait for that one. Otherwise start one now.';
   return [...(later ? [note, ''] : []), ...helperLines(job, roles)];
 }

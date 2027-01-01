@@ -126,7 +126,7 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
   const started = Date.now();
   try {
     if (lead) {
-      writeOpenRole(req.logDir, { role: req.role, harness: req.harness, instruction: instructionFile, ...(out ? { output: out } : {}), outputBefore: beforeMtime, ...(lead.progress ? { progress: lead.progress } : {}), startedAt: started, handedOut: 0 });
+      writeOpenRole(req.logDir, { role: req.role, harness: req.harness, instruction: instructionFile, ...(out ? { output: out } : {}), outputBefore: beforeMtime, ...(lead.progress ? { progress: lead.progress } : {}), ...(lead.again ? { again: lead.again } : {}), startedAt: started, handedOut: 0 });
       await callChat(req, lead, instructionFile, openWindow);
       console.log(`[ds-factory] ${req.role}: waiting for ${out ?? 'its file'}`);
     } else {

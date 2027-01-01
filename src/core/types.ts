@@ -173,6 +173,15 @@ interface UsageRecord {
   costUsd?: number;
 }
 
+/** The last thing that the person decided, so that the chat that leads the job hears about it. */
+export interface PersonDecision {
+  /** After "The person", such as "approved the plan". */
+  did: string;
+  note?: string;
+  via: DecidedIn;
+  at: string;
+}
+
 /** One of the rough layouts that the person chooses from. */
 export interface Direction {
   id: 'A' | 'B' | 'C';
@@ -226,6 +235,8 @@ export interface Job {
   keptDesign?: string;
   /** What the person approved, oldest first. */
   decisions?: Array<{ what: string; via: DecidedIn; at: string }>;
+  /** Of any kind, also a change request or a stop. */
+  lastDecision?: PersonDecision;
   /** Places for photos that are still empty in the pages of a design task, as "hero (1200 x 800)". */
   missingPhotos?: Record<string, string[]>;
   /** The folder of the brief in docs/references. Its pictures are only for the jobs of this brief. */
@@ -236,6 +247,8 @@ export interface Job {
   taskApprovals: Record<string, string>;
   designHash?: string;
   round: number;
+  /** Why the builder works again, from round 2 on. */
+  sentBack?: string;
   feedbackCount: number;
   redesignCount: number;
   resumeStage?: Stage;
@@ -294,6 +307,8 @@ export interface LeadRequest {
   extraArgs: string[];
   /** Where a helper leaves its notes when the task is too long for one memory. */
   progress?: string;
+  /** Why this role works again, in one line for the chat. */
+  again?: string;
 }
 
 export interface AgentRequest {
