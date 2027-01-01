@@ -30,7 +30,8 @@ import { addChatNote } from './core/messages.js';
 import { stageHint } from './core/stageHint.js';
 import { artworkOf, lookOf } from './core/artwork.js';
 import { iconTitle } from './core/icons.js';
-import { criticText, DIRECTIONS } from './core/directions.js';
+import { criticText, DIRECTIONS, movementDir } from './core/directions.js';
+import { takeMoments } from './quality/motion.js';
 import { TERMINAL_STAGES, type Job, type JobType } from './core/types.js';
 
 interface CliIO {
@@ -61,6 +62,7 @@ Usage:
   ds-factory handoff [job] [--note "..."]
   ds-factory prompt [job]
   ds-factory dashboard [--port 4317]
+  ds-factory moments <job folder> <task>   (for the designer: pictures of a moving effect at several moments)
 
 Human checkpoints:
   Approve the plan at plan-review, then approve each design task at design-review.
@@ -449,6 +451,16 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         io.out(`Handoff written: ${res.path}`);
         if (res.jobId) io.out(`Job: ${res.jobId}`);
         io.out('Next session: read docs/handoff-current.md and continue from "Next".');
+        return 0;
+      }
+      case 'moments': {
+        const [folder, id] = parseArgs(rest, new Set()).positionals;
+        if (!folder || !id) throw new Error('Usage: ds-factory moments <job folder> <task>');
+        const task = parsePlan(fs.readFileSync(path.join(folder, 'plan.md'), 'utf8'), true).find((t) => t.id === id);
+        if (!task) throw new Error(`The plan has no task ${id}`);
+        const files = await takeMoments(path.resolve(folder), task, movementDir(path.resolve(folder), id));
+        for (const file of files) io.out(file);
+        if (files.length === 0) io.out('Nothing moves in the pages of this task.');
         return 0;
       }
       case 'prompt': {

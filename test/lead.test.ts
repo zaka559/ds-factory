@@ -45,7 +45,9 @@ async function help(instruction: string, work = agent()): Promise<Role> {
   const text = fs.readFileSync(instruction, 'utf8');
   const find = (label: string): string => new RegExp(`${label}: (.+)`).exec(text)![1].trim();
   const role = find('Role') as Role;
-  await work({ role, prompt: fs.readFileSync(find('Read the role prompt'), 'utf8'), cwd: find('Working directory of this role'), outputPath: find('Write the required artifact to') } as AgentRequest);
+  const prompt = text.slice(text.indexOf('\n# Role prompt\n'));
+  assert.ok(prompt.length > 200, 'the whole task is in this one file');
+  await work({ role, prompt, cwd: find('Working directory of this role'), outputPath: find('Write the required artifact to') } as AgentRequest);
   return role;
 }
 
@@ -122,7 +124,7 @@ test('lead chat: at the limit it gets no more work, saves the remarks and gives 
     // The new chat goes on, and a chat that cannot be measured has no limit.
     await help(instructionsIn(await nextStep(repo, id, { startRun, chat: { ...CHAT, id: 'chat-2' }, size: async () => undefined }))[0]);
     const planner = instructionsIn(await nextStep(repo, id, { startRun, chat: { ...CHAT, id: 'chat-2' }, size: small }))[0];
-    assert.match(fs.readFileSync(/Read the role prompt: (.+)/.exec(fs.readFileSync(planner, 'utf8'))![1].trim(), 'utf8'), /said in the chat[\s\S]*never use neon colors/);
+    assert.match(fs.readFileSync(planner, 'utf8'), /said in the chat[\s\S]*never use neon colors/);
     await help(planner);
     const waits = await nextStep(repo, id, { startRun, chat: { ...CHAT, id: 'chat-2' }, size: async () => undefined });
     assert.match(waits[0], /plan-review/);

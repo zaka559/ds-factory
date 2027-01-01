@@ -30,13 +30,14 @@ async function launch(): Promise<import('playwright').Browser> {
  * way that the check uses for contrast: effects/play.js draws the moment that the event "effect-time" names.
  */
 export const takeMoments: MomentTaker = async (jobDir, task, outDir) => {
+  if (!task.pages?.length) throw new Error(`task ${task.id} has no pages`); // nothing was seen, which is not "nothing moves"
   fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 3 });
   const live = await serveDesign(jobDir, 'design');
   const files: string[] = [];
   let browser: import('playwright').Browser | undefined;
   try {
     browser = await launch();
-    for (const { file, sizes } of task.pages ?? []) {
+    for (const { file, sizes } of task.pages) {
       const { width, height } = DEFAULT_VIEWPORTS[sizes[0] === 'phone' ? 1 : 0];
       // Half the size is enough for a movement, and a model reads it with few tokens.
       const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 0.5, reducedMotion: 'reduce' });

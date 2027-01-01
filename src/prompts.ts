@@ -9,7 +9,8 @@ import { earlierDesigns } from './core/designs.js';
 import { directionSize, DS_DESIGNER_NOTES, pagesOf, usesDsDesigner } from './core/dsDesigner.js';
 import { jobReferences } from './core/references.js';
 import { chatNotes } from './core/messages.js';
-import type { PreparedSkill } from './core/skills.js';
+import { packageRoot, type PreparedSkill } from './core/skills.js';
+import { MOMENTS } from './quality/motion.js';
 import { MAX_PLAN_CODE_LINES, fenceUntrusted, isPicture, type Effect } from './core/contracts.js';
 import { ICON_SETS, iconTitle, isKnownSet, type IconSet } from './core/icons.js';
 import { PENPOT_GUIDE, penpotIcons, penpotPicture } from './core/penpotGuide.js';
@@ -647,6 +648,9 @@ function pageDesignerPrompt(p: PromptParams): string {
     '## Work in few steps',
     'Every step sends this whole conversation again, so many small steps and long tool results are what makes a design expensive.',
     `- Decide the layout, colors and type first. Then write a whole file${directions ? '' : ', or a whole part of a large page,'} in one call.`,
+    '- Open everything that you need to read in one step, in parallel calls. Open references as they are: do not enlarge, cut or join them.',
+    `- Work in rounds: look at the pictures, decide everything that has to change, change all of it, then check once. ${directions ? 'One round is enough for rough pages. Fine points belong to the finished design.' : 'Two or three rounds are normal.'}`,
+    `- Write no scripts that open the pages in a browser, measure them or make sheets of pictures. \`ds-designer check\` shows every size and state, and finds script errors, dead links, a wrong width and weak contrast${p.effect && !directions ? ', and "moments" shows the movement' : ''}. Only when something that the plan asks for can be seen in no other way, write one short script that ends within a minute.`,
     `- Long tasks are split into several conversations. When you are told that the step limit is reached, answer with a summary for the next one: what is finished${directions ? '' : ', section by section'}, and what is still to do.`,
     '',
     '## Pictures for this design',
@@ -670,6 +674,7 @@ function pageDesignerPrompt(p: PromptParams): string {
           '## The moving effect',
           `Make it in the page named here, with \`ds-designer add "${folder}" effect\` and its rules. When that place is not part of this task, leave it out.`,
           effectText(p.effect),
+          ...(directions ? [] : [`See the movement with \`node "${path.join(packageRoot(), 'dist', 'cli.js')}" moments "${p.jobDir}" ${task.id}\`. It saves pictures of the seconds ${MOMENTS.join(', ')} as ${path.join(movementDir(p.jobDir, task.id), '<page>-<second>s.png')}. The critic judges the movement by the same pictures.`]),
           '',
         ]
       : []),

@@ -39,9 +39,16 @@ function renderSessionCommand(req: AgentRequest, promptFile: string, out?: strin
     .replaceAll('{cwd}', req.cwd);
 }
 
+/**
+ * The role prompt is part of the first file. As a file of its own it cost every role one more step, and each step sends
+ * the whole conversation again. A shell command that printed it also cut out its middle.
+ */
+const PROMPT_FOLLOWS = '1. Your role prompt is the rest of this file. Follow it exactly.';
+const withPrompt = (req: AgentRequest, lines: string[]): string => [...lines, '', '# Role prompt', '', req.prompt].join('\n');
+
 /** What a helper reads first. */
-function helperInstruction(req: AgentRequest, lead: LeadRequest, promptFile: string, out?: string): string {
-  return [
+function helperInstruction(req: AgentRequest, lead: LeadRequest, out?: string): string {
+  return withPrompt(req, [
     '# ds-factory: work for one helper',
     '',
     `Role: ${req.role}`,
@@ -49,11 +56,10 @@ function helperInstruction(req: AgentRequest, lead: LeadRequest, promptFile: str
     `Working directory of this role: ${req.cwd}`,
     '',
     '## What to do',
-    `1. Read the role prompt: ${promptFile}`,
-    '2. Follow it exactly.',
-    out ? `3. Write the required artifact to: ${out}` : '3. Produce the artifact described in the prompt.',
-    '4. Then stop. Do not start the next role and do not run ds-factory: it notices the saved file.',
-    '5. Answer with at most five short lines: what you made, and what the person has to know.',
+    PROMPT_FOLLOWS,
+    out ? `2. Write the required artifact to: ${out}` : '2. Produce the artifact described in the prompt.',
+    '3. Then stop. Do not start the next role and do not run ds-factory, except for a command that the role prompt names: it notices the saved file.',
+    '4. Answer with at most five short lines: what you made, and what the person has to know.',
     ...(lead.progress
       ? [
           '',
@@ -63,7 +69,7 @@ function helperInstruction(req: AgentRequest, lead: LeadRequest, promptFile: str
         ]
       : []),
     '',
-  ].join('\n');
+  ]);
 }
 
 /** Jobs of this process whose chat was opened, or whose line was shown. The reviewers start together and need only one. */
@@ -105,7 +111,7 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
   const sessionCommand = renderSessionCommand(req, promptFile, out);
   const { lead } = req;
   const handoffFile = req.handoff?.(lead ? `In the chat that leads this job write "go on", or in a new chat: ${leadMessage(lead.jobId)}` : `${req.role}: in a new chat, read ${promptFile} and follow it.${out ? ` It writes ${out}` : ''}`);
-  const instruction = lead ? helperInstruction(req, lead, promptFile, out) : [
+  const instruction = lead ? helperInstruction(req, lead, out) : withPrompt(req, [
     `# ds-factory session handoff`,
     ``,
     `Role: ${req.role}`,
@@ -113,14 +119,10 @@ export async function runSessionAgent(req: AgentRequest, openWindow = openChatWi
     ...(handoffFile ? [`Where the job stands: ${handoffFile}`] : []),
     ``,
     `## What to do`,
-    `1. Read the role prompt: ${promptFile}`,
-    `2. Follow it exactly.`,
-    out ? `3. Write the required artifact to: ${out}` : `3. Produce the artifact described in the prompt.`,
-    `4. Then stop. Do not start the next role and do not run ds-factory: it notices the saved file and continues in a new chat.`,
-    ``,
-    `Prompt file: ${promptFile}`,
-    ...(out ? [`Expected output: ${out}`] : []),
-  ].join('\n');
+    PROMPT_FOLLOWS,
+    out ? `2. Write the required artifact to: ${out}` : `2. Produce the artifact described in the prompt.`,
+    `3. Then stop. Do not start the next role and do not run ds-factory, except for a command that the role prompt names: it notices the saved file and continues in a new chat.`,
+  ]);
   const instructionFile = path.join(req.logDir, `session-${req.role}-${Date.now()}.md`);
   fs.writeFileSync(instructionFile, instruction, 'utf8');
   const started = Date.now();

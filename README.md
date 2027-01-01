@@ -246,6 +246,8 @@ ds-factory sends each role what it needs, and nothing twice:
 
 - **The designer** gets only its own task from the plan, a short Penpot guide instead of Penpot's long manual, and never draws illustrations or photos from shapes, which used a third of the tokens in one real run.
 
+- **One file for each helper**: in chat mode it has the whole task, so no step is spent on opening a second file.
+- **The designer** (ds-designer) looks at its pages in rounds: it decides everything that has to change, changes it, and checks once. It gets ready pictures of a moving effect and writes no scripts of its own for that.
 - **Corrections from the critic** (ds-designer) start with the findings. The designer opens the guide, the references and other pictures again only when a finding needs them.
 
 No check is skipped to save tokens.

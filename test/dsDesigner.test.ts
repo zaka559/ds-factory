@@ -8,6 +8,7 @@ import { commitAll, createTestEnv, FIXTURES_DIR, type TestEnv } from './helpers.
 import { openBrowser } from './browser.js';
 import { promptSnapshot } from './promptSnapshot.js';
 import { approveJob, replyJob, requestChanges, retryJob } from '../src/commands/actions.js';
+import { runCli } from '../src/cli.js';
 import { runDoctor } from '../src/commands/doctor.js';
 import { verifyDesignApprovals } from '../src/core/approvals.js';
 import { parsePlan } from '../src/core/contracts.js';
@@ -270,6 +271,7 @@ test('movement: the critic gets pictures of moments, and the person hears what n
       const job = loadJob(repo, id);
       assert.deepEqual([job.stage, job.critic?.movement], ['design-review', movement], job.error);
       assert.match(calls.find((c) => /critique-1\.md$/.test(c.outputPath!))!.prompt, expected[movement][0]);
+      assert.match(calls.find((c) => c.role === 'designer')!.prompt, /See the movement with `node ".*cli\.js" moments ".*" T1`/);
       assert.match(stageHint(job).join('\n'), expected[movement][1]);
       job.critic = { ...job.critic!, passed: false, sent: 2 };
       if (movement === 'pictures') assert.match(stageHint(job).join('\n'), /Nobody has checked the movement/, 'the last corrections were not seen');
@@ -293,6 +295,13 @@ test('movement: pictures of given moments of a real page', async (t) => {
     const pictures = files.map((f) => fs.readFileSync(f).toString('base64'));
     assert.equal(new Set(pictures).size, 5, 'it is scrolled to, and each moment is another picture');
     assert.deepEqual(await take(page('animation: go 10s linear infinite')).then((again) => again.map((f) => fs.readFileSync(f).toString('base64'))), pictures, 'the moments are exact');
+    write(path.join(dir, 'plan.md'), planOf([{ ...TASKS[0], pages: TASKS[0].pages!.slice(0, 1) }]));
+    const out1: string[] = [];
+    write(path.join(dir, 'design', 'T1', 'home.html'), page('animation: go 10s linear infinite'));
+    assert.equal(await runCli(['moments', dir, 'T1'], { out: (l) => out1.push(l), err: (l) => out1.push(l) }), 0);
+    assert.deepEqual(out1, files, 'the designer sees the same pictures');
+    assert.equal(await runCli(['moments', dir, 'T9'], { out: () => undefined, err: (l) => out1.push(l) }), 1);
+    assert.match(out1.at(-1)!, /no task T9/);
     assert.deepEqual(await take(page('')), []);
     assert.equal(fs.existsSync(out), false, 'no old pictures stay');
     // This one runs by its own clock, so a picture could not say which moment it shows.
@@ -310,6 +319,8 @@ test('corrections: the designer reads only what the findings need', async () => 
     assert.equal((await drive(repo, id, run)).stage, 'design-review');
     const [first, correction] = calls.filter((c) => c.role === 'designer').map((c) => c.prompt);
     assert.match(first, /First run `ds-designer guide[\s\S]*Open each file that fits this task once/);
+    assert.match(first, /Write no scripts that open the pages in a browser/);
+    assert.doesNotMatch(first, /moments/, 'this plan has no effect');
     assert.doesNotMatch(first, /A correction is a small job/);
     assert.match(correction, /Uneven gaps[\s\S]*A correction is a small job[\s\S]*try at most twice/);
     assert.doesNotMatch(correction, /First run `|Open each file that fits/);
