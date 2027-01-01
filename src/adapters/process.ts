@@ -21,13 +21,21 @@ interface ProcessResult {
 }
 
 /**
+ * Options of the `npx` that started ds-factory. npm hands them on to everything below it, where they stop other npm
+ * commands: with `allow_scripts`, which can also come from the person's .npmrc, npm refuses every install in a project.
+ * All other npm_config_ variables stay, because the person may have set them, for example a registry.
+ */
+const NPX_OPTIONS = /^npm_config_(allow_scripts|call|package)$/i;
+
+/**
  * Environment for agent CLIs and for project commands (which run agent-written code).
  * The CLI refuses human decisions when DS_FACTORY_AGENT is set.
  * PWD must name `cwd`: a shell such as Git Bash sets it to its own folder, and OpenCode trusts it more than the real one,
  * so agents worked in the main checkout instead of the worktree.
  */
 export function agentEnv(cwd: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-  return { ...process.env, ...extra, PWD: cwd, DS_FACTORY_AGENT: '1' };
+  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !NPX_OPTIONS.test(name)));
+  return { ...own, ...extra, PWD: cwd, DS_FACTORY_AGENT: '1' };
 }
 
 export function quoteWinArg(arg: string): string {

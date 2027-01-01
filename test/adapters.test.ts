@@ -7,6 +7,7 @@ import { parseOpencodeOutput, runOpencode } from '../src/adapters/opencode.js';
 import { parseClaudeOutput, runClaude } from '../src/adapters/claude.js';
 import { runAgent, AgentProcessError, AgentTimeoutError } from '../src/adapters/index.js';
 import { runShellLine, spawnCommand } from '../src/adapters/process.js';
+import { runCommandList } from '../src/quality/checks.js';
 import { createTestEnv, FIXTURES_DIR } from './helpers.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -269,6 +270,29 @@ test('adapters: timeout kills the process tree and throws AgentTimeoutError', as
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 15_000, `timeout took too long: ${elapsed}ms`);
   } finally {
+    env.cleanup();
+  }
+});
+
+test('project commands: the options of the npx that started ds-factory do not reach them, and a registry does', async () => {
+  const env = createTestEnv('ds-factory-npx-');
+  const names = ['npm_config_allow_scripts', 'NPM_CONFIG_CALL', 'npm_config_package', 'npm_config_registry'];
+  const before = names.map((name) => process.env[name]);
+  try {
+    for (const name of names) process.env[name] = 'https://from.outside/';
+    fs.writeFileSync(path.join(env.root, 'seen.mjs'), "console.log(Object.keys(process.env).filter((k) => /^npm_config_(allow_scripts|call|package|registry)$/i.test(k)).join());");
+    const { results } = await runCommandList(env.root, ['node seen.mjs']);
+    assert.equal(results[0].stdout.trim(), 'npm_config_registry');
+    // With these options npm refuses to install in a project, whatever the builder does.
+    fs.writeFileSync(path.join(env.root, 'package.json'), '{ "name": "x", "version": "1.0.0" }');
+    process.env.npm_config_allow_scripts = 'some-package';
+    const install = await runCommandList(env.root, ['npm install --offline --no-audit --no-fund']);
+    assert.equal(install.ok, true, install.results[0].stderr);
+  } finally {
+    names.forEach((name, i) => {
+      if (before[i] === undefined) delete process.env[name];
+      else process.env[name] = before[i];
+    });
     env.cleanup();
   }
 });
