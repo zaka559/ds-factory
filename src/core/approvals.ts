@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeDesignHash, hashTaskDir, sha256File } from './hash.js';
 import { parsePlan } from './contracts.js';
+import { usesDsDesigner } from './dsDesigner.js';
 import { jobType } from './jobs.js';
 import type { Job, PlanTask } from './types.js';
 
@@ -25,7 +26,7 @@ export function verifyPlanApproval(jobDir: string, job: Job): PlanCheck {
   if (actual !== job.planHash) errors.push('plan.md changed since approval');
   let tasks: PlanTask[] | undefined;
   try {
-    tasks = parsePlan(fs.readFileSync(planFile, 'utf8'));
+    tasks = parsePlan(fs.readFileSync(planFile, 'utf8'), usesDsDesigner(job));
   } catch (err) {
     errors.push((err as Error).message);
   }

@@ -110,6 +110,7 @@ interface NewJobInput {
   deliveryMode: 'github' | 'local';
   /** Chosen by the person. */
   type?: JobType;
+  references?: string;
 }
 
 export function createJob(repoRoot: string, input: NewJobInput): Job {
@@ -130,6 +131,7 @@ export function createJob(repoRoot: string, input: NewJobInput): Job {
     config: input.config,
     deliveryMode: input.deliveryMode,
     ...(input.type ? { type: input.type, typeBy: 'you' as const } : {}),
+    ...(input.references ? { references: input.references } : {}),
     taskIndex: 0,
     taskApprovals: {},
     round: 1,

@@ -54,6 +54,12 @@
       "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97",
       "license": "MIT",
       "treeHash": "20dd106c12255b8ab5293bb64f1cf45b80b09751925aa31957d369a15ea6e73c"
+    },
+    "context7-cli": {
+      "repo": "upstash/context7",
+      "commit": "d7181a53aeea8baa95cbc087c253d6a129577c05",
+      "license": "MIT",
+      "treeHash": "3b587c954e1d8812b7936ce1c6be4c922d838510ce283097cac15cd3bb890490"
     }
   }
 }

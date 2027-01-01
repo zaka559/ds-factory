@@ -1,7 +1,8 @@
+import type { DsDesignerState } from '../core/dsDesigner.js';
 import type { DesignSection, ProjectConfig, ProjectSection } from '../core/types.js';
 
 export type HarnessName = 'opencode' | 'claude-code';
-export type HarnessMode = 'cli' | 'session';
+type HarnessMode = 'cli' | 'session';
 export type PresetName = 'free' | 'low' | 'premium';
 
 export interface ModelInfo {
@@ -51,6 +52,8 @@ export interface RulesAnswers {
 
 export interface Detection {
   harnesses: HarnessDetection[];
+  /** undefined = could not be checked */
+  dsDesigner?: DsDesignerState;
   project: ProjectSection;
   rules: RulesAnswers;
   notes: string[];

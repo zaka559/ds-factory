@@ -13,7 +13,7 @@ export const ICON_SETS = {
   'material-symbols': { title: 'Material Symbols', prefix: 'material-symbols', packages: /^(material-symbols|material-icons|@material-symbols\/.+|@mui\/icons-material)$/ },
 } as const;
 
-export type KnownIconSet = keyof typeof ICON_SETS;
+type KnownIconSet = keyof typeof ICON_SETS;
 /** "project" = the project has icons of its own, or a set that is not in the list. */
 export type IconSet = KnownIconSet | 'project';
 export const isKnownSet = (value: unknown): value is KnownIconSet => typeof value === 'string' && Object.hasOwn(ICON_SETS, value);

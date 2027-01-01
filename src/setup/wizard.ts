@@ -5,14 +5,13 @@ import {
   CLAUDE_MODELS,
   HARNESS_LABELS,
   KNOWN_DESIGN_TOOLS,
-  NOT_CONNECTED,
   connectedFirst,
   connectionState,
-  designConnected,
+  designWarning,
   isPlaceholder,
   providersOf,
-  recommendedDesignTool,
   recommendedModels,
+  toolsFor,
 } from './answers.js';
 import { isModelId, presetModels, visionCandidates } from './models.js';
 import { designFor } from './render.js';
@@ -40,8 +39,6 @@ export interface WizardInput {
   initial: SetupAnswers;
   /** false when docs/rules.md exists, because it is never changed. */
   askRules: boolean;
-  /** Reconfigure: the design tool in the config is the person's own choice, so a new harness does not replace it. */
-  keepDesign?: boolean;
   gitAuthorSet: boolean;
   githubProblems(): string[];
   /** Returns the problem, or undefined when the branch can be used. */
@@ -139,10 +136,8 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
             })
           : picked;
       const kept = new Map(draft.harnesses.map((h) => [h.name, h]));
-      const changed = next !== draft.defaultHarness;
       draft.harnesses = names.map((name): HarnessAnswers => kept.get(name) ?? { name, models: { ...recommendedModels(detected(name)) } });
       draft.defaultHarness = next;
-      if (changed && !flags.designTool && !input.keepDesign) draft.design = designFor(recommendedDesignTool(detected(next).mcp));
     },
 
     async mode(flags) {
@@ -178,21 +173,21 @@ export async function runWizard(input: WizardInput, ui: Prompter): Promise<Setup
     },
 
     async design(flags) {
-      const { mcp } = detected(draft.defaultHarness);
+      const found = toolsFor(detection, draft.defaultHarness);
       if (!flags.designTool) {
-        const others = (mcp ?? []).filter((s) => s.connected).map((s) => designFor(s.name).tool);
-        const tools = connectedFirst([...new Set([...KNOWN_DESIGN_TOOLS, ...others, draft.design.tool])], mcp);
+        // ds-factory has no instructions for Figma, so a connected server is not offered.
+        const others = (found.mcp ?? []).filter((s) => s.connected && !/figma/i.test(s.name)).map((s) => designFor(s.name).tool);
+        const tools = connectedFirst([...new Set([...KNOWN_DESIGN_TOOLS, ...others, draft.design.tool])], found);
         const picked = await ui.select({
           message: '4/6 Design tool: where do the agents design?',
-          choices: [...tools.map((tool) => ({ value: tool, label: tool, hint: connectionState(tool, mcp) })), { value: TYPED, label: 'Other' }],
+          choices: [...tools.map((tool) => ({ value: tool, label: tool, hint: connectionState(tool, found) })), { value: TYPED, label: 'Other' }],
           initial: draft.design.tool,
         });
         const tool = picked || (await ui.text({ message: '4/6 Name of the design tool', validate: (v) => (v.trim() ? undefined : 'Enter a name.') }));
         if (tool !== draft.design.tool) draft.design = designFor(tool);
       }
-      if (designConnected(draft.design.tool, mcp) === false) {
-        ui.note(`${draft.design.tool} is not connected in ${HARNESS_LABELS[draft.defaultHarness]}. ${NOT_CONNECTED}`, 'Design tool');
-      }
+      const warning = designWarning(draft.design.tool, found, draft.defaultHarness);
+      if (warning) ui.note(warning, 'Design tool');
     },
 
     async project() {
@@ -391,7 +386,7 @@ function splitCommands(value: string): string[] {
 async function askProject(ui: Prompter, draft: SetupAnswers): Promise<void> {
   const { project } = draft;
   const show = (list: string[]): string => list.join('; ') || 'none';
-  ui.note(`Setup:  ${show(project.setup)}\nChecks: ${show(project.checks)}\nDev:    ${project.dev?.command ?? 'none'}`, 'Project commands');
+  ui.note(`Setup:  ${show(project.setup)}\nChecks: ${show(project.checks)}\nDev:    ${project.dev ? project.dev.command : 'none'}`, 'Project commands');
   const next = await ui.select({
     message: '5/6 Project commands: are these right?',
     choices: [
@@ -405,11 +400,12 @@ async function askProject(ui: Prompter, draft: SetupAnswers): Promise<void> {
   const checks = await ui.text({ message: '5/6 Check commands (lint, test, build), separated by ;', initial: project.checks.join('; ') });
   const dev = await ui.text({
     message: '5/6 Dev server command with {port}, or empty to skip the browser check',
-    initial: project.dev?.command ?? '',
+    initial: project.dev ? project.dev.command : '',
     validate: (v) => (v.trim() === '' || v.includes('{port}') ? undefined : 'The command must contain {port}.'),
   });
   const edited: ProjectSection = { root: project.root, setup: splitCommands(setup), checks: splitCommands(checks) };
-  if (dev.trim()) edited.dev = { command: dev.trim(), url: project.dev?.url ?? 'http://127.0.0.1:{port}' };
+  if (!dev.trim() && project.dev === false) edited.dev = false;
+  if (dev.trim()) edited.dev = { command: dev.trim(), url: (project.dev && project.dev.url) || 'http://127.0.0.1:{port}' };
   draft.project = edited;
 }
 

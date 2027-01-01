@@ -5,20 +5,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { agent, brief, NOTES, PNG, withRepo, write } from './agent.js';
 import { commitAll, createTestEnv } from './helpers.js';
-import { claudeChatSize, claudePictures } from '../src/adapters/claudeChat.js';
+import { claudeChatSize, claudeChatTokens, claudePictures, claudeWindow } from '../src/adapters/claudeChat.js';
 import { currentChat } from '../src/adapters/leadChat.js';
-import { opencodeChatSize, picturesFromChat } from '../src/adapters/opencode.js';
+import { opencodeChatSize, opencodeChatUsage, picturesFromChat } from '../src/adapters/opencode.js';
 import { runSessionAgent } from '../src/adapters/session.js';
 import { approveJob } from '../src/commands/actions.js';
 import { isFull, nextStep } from '../src/commands/next.js';
 import type { StartRun } from '../src/core/background.js';
-import { loadConfig, resolveRole } from '../src/core/config.js';
+import { chatLimit, loadConfig, resolveRole } from '../src/core/config.js';
 import { runFactory } from '../src/core/engine.js';
 import { jobDir, loadJob } from '../src/core/jobs.js';
+import { addChatNote } from '../src/core/messages.js';
 import { openRoles, waitsForChat, writeLeadChat, writeOpenRole } from '../src/core/openRoles.js';
 import type { AgentRequest, Role } from '../src/core/types.js';
 
 const CHAT = { harness: 'opencode' as const, id: 'chat-1' };
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const small = async () => ({ start: 10_000, now: 12_000 });
 
 function chatMode(repo: string, session = '{ open: false }'): void {
@@ -28,7 +30,9 @@ function chatMode(repo: string, session = '{ open: false }'): void {
 }
 
 /** The run in this process instead of in one of its own. */
-const inProcess: StartRun = (root, id, _log, done) => {
+const inProcess: StartRun = (root, id, _log, done, env = {}) => {
+  delete process.env.DS_FACTORY_LED;
+  Object.assign(process.env, env);
   runFactory(root, { jobQuery: id }).then(() => done(), (err: Error) => done(err.message));
 };
 
@@ -92,22 +96,34 @@ test('lead chat: a helper that saved nothing is replaced, and after three the pe
   });
 });
 
-test('lead chat: at the limit it gets no more work, but one line for a new chat', async (t) => {
+test('lead chat: at the limit it gets no more work, saves the remarks and gives the job to a new chat', async (t) => {
   t.mock.method(console, 'log', () => undefined);
   await withRepo(async (repo, env) => {
     chatMode(repo, '{ open: false, limit: 50000 }');
     const id = brief(repo, env);
     const starts: string[] = [];
     const startRun: StartRun = (...args) => { starts.push(args[1]); inProcess(...args); };
-    const full = await nextStep(repo, id, { startRun, chat: CHAT, size: async () => ({ start: 20_000, now: 60_000 }) });
-    assert.match(full.join('\n'), /60,000 tokens, and the limit is 50,000/);
-    assert.match(full.join('\n'), new RegExp(`Run "npx ds-factory next ${id}" and do what it prints\\.`));
-    assert.match(fs.readFileSync(path.join(repo, 'docs', 'handoff-current.md'), 'utf8'), new RegExp(`npx ds-factory next ${id}`));
+    const large = async () => ({ start: 20_000, now: 60_000, window: 200_000 });
+    const full = await nextStep(repo, id, { startRun, chat: CHAT, size: large });
+    assert.match(full.join('\n'), /60,000 tokens, which is 30% of the memory of its model, and the limit is 50,000/);
+    assert.match(full.join('\n'), new RegExp(`npx ds-factory note ${id} -m[\\s\\S]*npx ds-factory next ${id} --new-chat`));
     assert.deepEqual([starts, instructionsIn(full)], [[], []]);
+    addChatNote(repo, id, 'never use\nneon colors');
+    const line = `Read docs/handoff-current.md. Then run "npx ds-factory next ${id}" and do what it prints.`;
+    assert.ok((await nextStep(repo, id, { startRun, chat: CHAT, size: large, newChat: true })).join('\n').includes(line));
+    const handoff = fs.readFileSync(path.join(repo, 'docs', 'handoff-current.md'), 'utf8');
+    assert.ok(handoff.includes(line));
+    assert.match(handoff, /said in the chat: never use neon colors/);
+    assert.match((await nextStep(repo, id, { startRun, chat: CHAT, size: small }))[0], /gave the job to a new one/, 'the old chat stays out, also when it looks small again');
+    assert.deepEqual(starts, []);
     // The new chat goes on, and a chat that cannot be measured has no limit.
     await help(instructionsIn(await nextStep(repo, id, { startRun, chat: { ...CHAT, id: 'chat-2' }, size: async () => undefined }))[0]);
-    await help(instructionsIn(await nextStep(repo, id, { startRun, chat: CHAT, size: small }))[0]);
-    assert.match((await nextStep(repo, id, { startRun, chat: CHAT, size: small }))[0], /plan-review/);
+    const planner = instructionsIn(await nextStep(repo, id, { startRun, chat: { ...CHAT, id: 'chat-2' }, size: small }))[0];
+    assert.match(fs.readFileSync(/Read the role prompt: (.+)/.exec(fs.readFileSync(planner, 'utf8'))![1].trim(), 'utf8'), /said in the chat[\s\S]*never use neon colors/);
+    await help(planner);
+    const waits = await nextStep(repo, id, { startRun, chat: { ...CHAT, id: 'chat-2' }, size: async () => undefined });
+    assert.match(waits[0], /plan-review/);
+    assert.match(waits.join('\n'), /cannot see how full this chat is[\s\S]*--new-chat/);
   });
   assert.equal(isFull({ start: 90_000, now: 101_000 }, 100_000), false, 'a new chat would not be smaller');
   assert.equal(isFull({ start: 80_000, now: 111_000 }, 100_000), true);
@@ -145,6 +161,68 @@ test('lead chat: a role of another harness is for a chat of that harness', async
   });
 });
 
+test('lead chat: it waits for a decision in the dashboard and then goes on by itself', async (t) => {
+  t.mock.method(console, 'log', () => undefined);
+  await withRepo(async (repo, env) => {
+    chatMode(repo);
+    const id = brief(repo, env);
+    const chat = { harness: 'claude' as const, id: 'c' };
+    const file = path.join(repo, '.ds-factory', 'config.yaml');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8')); // the roles of this job belong to OpenCode, which the last step shows
+    const next = (wait = false) => nextStep(repo, id, { startRun: inProcess, chat, size: small, wait });
+    await help(instructionsIn(await next())[0]);
+    await help(instructionsIn(await next())[0]);
+    const asked = (await next()).join('\n');
+    assert.match(asked, /waits for the person \(plan-review\)/);
+    assert.match(asked, new RegExp(`run_in_background\\): npx ds-factory next ${id} --wait`));
+
+    // A second command of the chat replaces the first, so a role is never given out twice.
+    const first = next(true);
+    await sleep(1200);
+    let went: string[] | undefined;
+    const second = next(true).then((lines) => (went = lines));
+    assert.match((await first).join(), /nothing to do here/);
+
+    await approveJob(repo, id);
+    await sleep(2500);
+    assert.equal(went, undefined, '"Approve only" starts nothing');
+    inProcess(repo, id, '', () => undefined);
+    const [designer] = instructionsIn(await second);
+    assert.equal(await help(designer), 'designer');
+    assert.equal(openRoles(path.join(jobDir(repo, id), 'logs')).every((r) => r.handedOut <= 1), true);
+    assert.match((await next())[0], /design-review/);
+  });
+});
+
+test('lead chat: an OpenCode chat gets one message when the person starts the agents', async (t) => {
+  const env = createTestEnv('ds-factory-lead-');
+  const said: string[] = [];
+  t.mock.method(console, 'log', (line: string) => said.push(line));
+  delete process.env.DS_FACTORY_LED;
+  try {
+    const script = path.join(env.root, 'opencode.mjs');
+    const got = path.join(env.root, 'got.jsonl');
+    write(script, `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(got)}, JSON.stringify(process.argv.slice(2)) + '\\n');`);
+    const run = async (logDir: string, role: Role, command: string): Promise<void> => {
+      writeLeadChat(logDir, { id: 'ses_1', at: Date.now(), full: false, opencode: command });
+      const out = path.join(env.root, `${role}.md`);
+      setTimeout(() => write(out, 'done'), 2500);
+      await runSessionAgent({ role, prompt: 'p', cwd: env.root, harness: 'opencode', mode: 'session', command, extraArgs: [], modelId: '', timeoutMs: 20_000, logDir, outputPath: out, openChat: true, lead: { jobId: '0001-x', cwd: env.root, extraArgs: [] } }, async () => { throw new Error('no second window'); });
+    };
+    const logs = path.join(env.root, 'a', 'logs');
+    await Promise.all([run(logs, 'reviewer-code', `node "${script}"`), run(logs, 'reviewer-design', `node "${script}"`)]);
+    const sent = fs.readFileSync(got, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).filter((a) => a[1] === 'session.prompt');
+    assert.equal(sent.length, 1, 'one message for both reviewers');
+    assert.deepEqual(sent[0].slice(0, 5), ['api', 'session.prompt', '--param', 'sessionID=ses_1', '--data']);
+    assert.deepEqual(JSON.parse(sent[0][5]), { text: 'Job 0001-x goes on. Run "npx ds-factory next 0001-x" and do what it prints.', delivery: 'queue' });
+    assert.match(said.join('\n'), /got a message and goes on/);
+    await run(path.join(env.root, 'b', 'logs'), 'planner', 'node no-such-file.mjs');
+    assert.match(said.join('\n'), /write "go on" there/, 'the person helps when the message did not arrive');
+  } finally {
+    env.cleanup();
+  }
+});
+
 test('lead chat: a run that the person starts opens one chat, and a known chat only has to go on', async (t) => {
   const env = createTestEnv('ds-factory-lead-');
   const said: string[] = [];
@@ -166,7 +244,7 @@ test('lead chat: a run that the person starts opens one chat, and a known chat o
     writeLeadChat(second, { id: 'c', at: Date.now(), full: false });
     await run(second, 'planner');
     assert.equal(windows.length, 1);
-    assert.match(said.join('\n'), /Write "go on" in the chat/);
+    assert.match(said.join('\n'), /write "go on" there/);
   } finally {
     env.cleanup();
   }
@@ -182,7 +260,9 @@ test('lead chat: the dashboard knows when no chat has picked up the work', () =>
     writeLeadChat(env.root, { at: Date.now(), full: false });
     assert.equal(waitsForChat(env.root, '0001-x')?.goOn, true);
     writeLeadChat(env.root, { at: Date.now(), full: true });
-    assert.equal(waitsForChat(env.root, '0001-x')?.goOn, false);
+    assert.deepEqual(waitsForChat(env.root, '0001-x'), { message: 'Read docs/handoff-current.md. Then run "npx ds-factory next 0001-x" and do what it prints.', goOn: false, full: true });
+    writeOpenRole(env.root, { ...role, startedAt: Date.now() - 30_000, called: true });
+    assert.equal(waitsForChat(env.root, '0001-x'), undefined, 'the chat got a message and has a moment to start');
     writeOpenRole(env.root, { ...role, handedOut: 1 });
     assert.equal(waitsForChat(env.root, '0001-x'), undefined);
   } finally {
@@ -209,7 +289,9 @@ test('Claude Code: the size of a chat leaves out its helpers', (t) => {
   try {
     const dir = claudeHome(t, env.root);
     write(path.join(dir, 'c1.jsonl'), jsonl([{ type: 'user' }, step(80_000), step(95_000), step(500_000, { isSidechain: true })]) + '{"broken');
-    assert.deepEqual(claudeChatSize('c1'), { start: 80_000, now: 95_000 });
+    assert.deepEqual(claudeChatSize('c1'), { start: 80_000, now: 95_000, window: 200_000 });
+    const models = { 'claude-opus-5-6': 1_000_000, 'claude-fable-5-2': 1_000_000, 'claude-haiku-4-5-20251001': 200_000 };
+    for (const [model, window] of Object.entries(models)) assert.equal(claudeWindow(model), window, model);
     assert.equal(claudeChatSize('other'), undefined);
     assert.deepEqual(currentChat({ CLAUDE_CODE_SESSION_ID: 'c1' }), { harness: 'claude', id: 'c1' });
     assert.deepEqual(currentChat({ OPENCODE_SESSION_ID: 'o1' }), { harness: 'opencode', id: 'o1' });
@@ -253,6 +335,59 @@ test('Claude Code: a design gets the pictures that its helper exported', async (
   }
 });
 
+test('Claude Code: the tokens of a role are those of its helpers, each answer once', async (t) => {
+  t.mock.method(console, 'log', () => undefined);
+  const env = createTestEnv('ds-factory-lead-');
+  try {
+    const dir = claudeHome(t, env.root);
+    const answer = (id: string, read: number): object => ({ isSidechain: true, message: { id, usage: { input_tokens: 1, output_tokens: 9, cache_read_input_tokens: read, cache_creation_input_tokens: 90 }, content: [] } });
+    const told = (name: string): object => ({ type: 'user', message: { content: `Read ${name} and follow it exactly.` } });
+    const since = Date.now() - 1000;
+    write(path.join(dir, 'c1.jsonl'), jsonl([told('session-builder-1.md'), answer('lead', 500_000)]));
+    write(path.join(dir, 'c1', 'subagents', 'agent-1.jsonl'), jsonl([told('session-builder-1.md'), answer('m1', 900), answer('m1', 900), answer('m2', 1900)]));
+    write(path.join(dir, 'c1', 'subagents', 'agent-2.jsonl'), jsonl([told('session-builder-1.md'), answer('m3', 0)]));
+    write(path.join(dir, 'c9.jsonl'), jsonl([told('something-else.md'), answer('m9', 900_000), told('session-builder-1.md'), answer('m10', 900_000)]));
+    write(path.join(dir, 'c1', 'subagents', 'agent-3.jsonl'), jsonl([told('session-planner-1.md'), answer('m4', 70_000)]));
+    assert.equal(claudeChatTokens('/any/session-builder-1.md', since, true), 1000 + 2000 + 100);
+    assert.equal(claudeChatTokens('/any/session-builder-1.md', since, false), 500_100, 'a chat of its own for the role');
+    assert.equal(claudeChatTokens('/any/session-approver-1.md', since, true), undefined);
+
+    // The same through a whole role.
+    const out = path.join(env.root, 'spec.md');
+    setTimeout(() => {
+      const instruction = fs.readdirSync(env.root).find((f) => f.startsWith('session-spec-writer-'))!;
+      write(path.join(dir, 'c2', 'subagents', 'agent-4.jsonl'), jsonl([told(instruction), answer('m5', 4900)]));
+      write(out, 'spec');
+    }, 500);
+    const res = await runSessionAgent({ role: 'spec-writer', prompt: 'p', cwd: env.root, harness: 'claude-code', mode: 'session', command: 'claude', extraArgs: [], modelId: '', timeoutMs: 20_000, logDir: env.root, outputPath: out, lead: { jobId: '0001-x', cwd: env.root, extraArgs: [] } });
+    assert.deepEqual(res.usage, { tokens: 5000 });
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('OpenCode: the tokens of a role are those of its helpers', async () => {
+  const env = createTestEnv('ds-factory-lead-');
+  try {
+    const now = Date.now();
+    const session = (id: string, updated: number, input: number): object => ({ id, cost: 0.01, tokens: { input, output: 10, reasoning: 5, cache: { read: 1000, write: 0 } }, time: { updated } });
+    const script = path.join(env.root, 'opencode.mjs');
+    write(script, `const args = process.argv.slice(2).join(' ');
+const say = (x) => console.log(JSON.stringify(x));
+if (args.includes('session.list') && args.includes('parentID=lead')) say({ data: ${JSON.stringify([session('a', now + 5, 100), session('b', now + 9, 200), session('other', now + 9, 7000), session('later', now + 9, 8000), session('old', now - 60_000, 9000)])} });
+else if (/session export (a|b)$/.test(args)) say({ messages: [{ type: 'agent-switched' }, { type: 'user', text: 'Read session-builder-1.md and follow it exactly.' }, { type: 'assistant' }] });
+else if (args === 'session export other') say({ messages: [{ type: 'user', text: 'Read session-planner-1.md and follow it exactly.' }, { type: 'assistant' }] });
+else if (args === 'session export later') say({ messages: [{ type: 'user', text: 'Start ds-factory' }, { type: 'assistant', text: 'session-builder-1.md' }] });
+else process.exit(1);
+`);
+    const req: AgentRequest = { role: 'builder', prompt: 'p', cwd: env.root, harness: 'opencode', command: `node "${script}"`, extraArgs: [], modelId: 'm', timeoutMs: 20_000, logDir: env.root };
+    assert.deepEqual(await opencodeChatUsage(req, '/any/session-builder-1.md', now, 'lead'), { tokens: 1115 + 1215, costUsd: 0.02 });
+    assert.equal(await opencodeChatUsage(req, '/any/session-approver-1.md', now, 'lead'), undefined);
+  } finally {
+    env.cleanup();
+  }
+});
+
 test('OpenCode: size of the chat, and pictures from its helpers', async () => {
   const env = createTestEnv('ds-factory-lead-');
   try {
@@ -264,11 +399,13 @@ test('OpenCode: size of the chat, and pictures from its helpers', async () => {
 const say = (x) => console.log(JSON.stringify(x));
 if (args.includes('session.message.list')) say({ data: args.includes('order=asc') ? [${JSON.stringify(message(9000, 1000))}] : [{ type: 'assistant' }, ${JSON.stringify(message(500, 84500))}] });
 else if (args.includes('parentID=lead')) say({ data: [{ id: 'old', time: { updated: ${now - 60_000} } }, { id: 'helper', time: { updated: ${now + 5} } }] });
+else if (args.includes('session.get')) say({ data: { id: 'lead', agent: 'build', model: { providerID: 'p', id: 'm1' } } });
+else if (args.includes('model.list')) say({ data: [{ providerID: 'p', id: 'm1', limit: { context: 400000 } }] });
 else if (args === 'session export helper') say(${JSON.stringify(chat)});
 else process.exit(1);
 `);
     const command = `node "${script}"`;
-    assert.deepEqual(await opencodeChatSize(command, 'lead', env.root), { start: 10_000, now: 85_000 });
+    assert.deepEqual(await opencodeChatSize(command, 'lead', env.root), { start: 10_000, now: 85_000, window: 400_000 });
     const req: AgentRequest = { role: 'designer', prompt: 'p', cwd: env.root, harness: 'opencode', command, extraArgs: [], modelId: 'm', timeoutMs: 20_000, logDir: env.root };
     assert.deepEqual((await picturesFromChat(req, now, 'lead'))?.pictures.map((p) => p.shape), ['board-1']);
     assert.equal(await picturesFromChat(req, now, 'nobody'), undefined);
@@ -280,8 +417,19 @@ else process.exit(1);
 test('config: the limit of a chat', async () => {
   await withRepo(async (repo) => {
     chatMode(repo);
-    assert.equal(resolveRole(loadConfig(repo), 'planner').chatLimit, 100_000);
+    assert.equal(resolveRole(loadConfig(repo), 'planner').chatLimit, undefined);
+    assert.deepEqual([chatLimit(undefined), chatLimit(undefined, 1_000_000), chatLimit('50%', 1_000_000), chatLimit(150_000, 1_000_000)], [80_000, 200_000, 500_000, 150_000]);
   });
+  await withRepo(async (repo) => {
+    chatMode(repo, '{ limit: 50% }');
+    assert.equal(resolveRole(loadConfig(repo), 'planner').chatLimit, '50%');
+  });
+  for (const limit of ['95%', '5%', 'much']) {
+    await withRepo(async (repo) => {
+      chatMode(repo, `{ limit: "${limit}" }`);
+      assert.throws(() => loadConfig(repo), /session\.limit/, limit);
+    });
+  }
   await withRepo(async (repo) => {
     chatMode(repo, '{ limit: 150000 }');
     assert.equal(resolveRole(loadConfig(repo), 'planner').chatLimit, 150_000);

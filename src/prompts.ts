@@ -5,6 +5,10 @@ import { jobType } from './core/jobs.js';
 import type { Job, PlanTask, Role } from './core/types.js';
 import { ARTWORK_DIR, type ArtworkState } from './core/artwork.js';
 import { DIRECTIONS } from './core/directions.js';
+import { earlierDesigns } from './core/designs.js';
+import { directionSize, DS_DESIGNER_NOTES, pagesOf, usesDsDesigner } from './core/dsDesigner.js';
+import { jobReferences } from './core/references.js';
+import { chatNotes } from './core/messages.js';
 import type { PreparedSkill } from './core/skills.js';
 import { MAX_PLAN_CODE_LINES, fenceUntrusted, isPicture, type Effect } from './core/contracts.js';
 import { ICON_SETS, iconTitle, isKnownSet, type IconSet } from './core/icons.js';
@@ -46,6 +50,8 @@ interface PromptParams {
   effect?: Effect;
   /** What the critic found in this design. */
   critique?: string;
+  /** What ds-designer noticed in the pages, for the critic. */
+  hints?: string[];
   /** The last review of the same kind in this job. */
   previousReview?: { head: string; file: string };
 }
@@ -76,12 +82,14 @@ function listFiles(dir: string, prefix = ''): string[] {
   return out;
 }
 
-function feedbackBlock(jobDir: string, extraDirs: Array<{ dir: string; label: string }> = []): string {
+const referencesOf = (p: PromptParams): string[] => jobReferences(listFiles(p.referencesDir), p.job.references);
+
+function feedbackBlock(jobDir: string, extraDirs: Array<{ dir: string; label: string }> = [], replies = true): string {
   const parts: string[] = [];
   const files = fs.existsSync(jobDir)
     ? fs
         .readdirSync(jobDir)
-        .filter((f) => /^(feedback|redesign|reply)-\d+\.md$/.test(f) || /^feedback-.*\.md$/.test(f))
+        .filter((f) => /^(feedback|redesign)-\d+\.md$/.test(f) || /^feedback-.*\.md$/.test(f) || (replies && /^reply-\d+\.md$/.test(f)))
         .sort()
     : [];
   for (const f of files) parts.push(`--- ${f} ---\n${readIfExists(path.join(jobDir, f))}`);
@@ -161,7 +169,7 @@ function fixPrompt(p: PromptParams): string {
     'Your output was refused. Reason:',
     fenceUntrusted(p.refused ?? 'The output is not valid.'),
     '',
-    `Correct only that and write the file again: ${out}`,
+    p.role === 'designer' && usesDsDesigner(p.job) ? `Correct only that, in the pages where they are, then write the notes again: ${out}` : `Correct only that and write the file again: ${out}`,
     'Keep everything else. Do not repeat the work. All rules from your first prompt still apply.',
   ].join('\n');
 }
@@ -192,6 +200,7 @@ function builderFollowUpPrompt(p: PromptParams): string {
     '### Human feedback',
     feedbackBlock(p.jobDir),
     '',
+    ...(p.job.ownArtwork?.length ? artworkFiles(p) : []),
     'When done: run the check commands, commit all source changes (do not push), then write the file below again.',
     `${out}: start with "## Summary" (3-5 bullets), then what changed in this round, commands run and their results.`,
   ].join('\n');
@@ -239,14 +248,31 @@ function commonHeader(p: PromptParams, outputHint: string): string {
   ].join('\n');
 }
 
-function intakePrompt(p: PromptParams): string {
-  const brief = readIfExists(path.join(p.jobDir, p.job.source === 'github' ? 'issue.md' : 'brief.md'));
-  const replies = fs
-    .readdirSync(p.jobDir)
+/** What the person answered to the questions of intake. */
+function repliesText(jobDir: string): string {
+  return fs
+    .readdirSync(jobDir)
     .filter((f) => /^reply-\d+\.md$/.test(f))
     .sort()
-    .map((f) => `--- ${f} ---\n${fenceUntrusted(readIfExists(path.join(p.jobDir, f)))}`)
+    .map((f) => `--- ${f} ---\n${fenceUntrusted(readIfExists(path.join(jobDir, f)))}`)
     .join('\n');
+}
+
+/** Only intake asks the person, and it asks about taste once. The planner passes the answer on to the designer. */
+function tasteQuestions(p: PromptParams): string[] {
+  const pictures = referencesOf(p).filter(isPicture);
+  return [
+    `Taste rule: it is only for the type "design" with design_kind "new" or "redesign". The designer needs to know what the person likes. Reference pictures: ${pictures.length ? pictures.join(', ') : 'none'}. When there are none, and neither the request nor the project rules say how it should look or feel, use NEEDS-INFO and ask these three short questions, in the language of the request and together with your other questions:`,
+    '- Which one to three sites or apps do you like, and what exactly do you like about each?',
+    '- Which mood should it have, in a few words?',
+    '- What should it not look like? ("You decide" is a good answer to each of these.)',
+    'Leave out a question that the request already answers.',
+  ];
+}
+
+function intakePrompt(p: PromptParams): string {
+  const brief = readIfExists(path.join(p.jobDir, p.job.source === 'github' ? 'issue.md' : 'brief.md'));
+  const replies = repliesText(p.jobDir);
   const out = path.join(p.jobDir, 'intake.md');
   return [
     commonHeader(p, out),
@@ -282,6 +308,7 @@ function intakePrompt(p: PromptParams): string {
       ? `The human already set the type to "${p.job.type}". Use that value.`
       : 'Type rule: use "design" when the look or layout has to be decided (new screen, redesign, new visual component). Use "develop" when the look is already decided or not affected (bug fix, data, refactoring, performance, text change). A request with both kinds of work, or one you are unsure about, is "design".',
     'Sizing rule: this factory ships small UI/front-end slices. If the request is huge/vague (for example "build a whole SaaS"), do not accept an unbounded scope. Either NEEDS-INFO with concrete narrowing questions (target users, first flow, must-have screens, data/actions, deadline) or ACCEPT only a clearly named MVP slice and state that slice in scope.',
+    ...(usesDsDesigner(p.job) && !replies ? tasteQuestions(p) : []),
   ].join('\n');
 }
 
@@ -289,10 +316,12 @@ function plannerPrompt(p: PromptParams): string {
   const brief = readIfExists(path.join(p.jobDir, p.job.source === 'github' ? 'issue.md' : 'brief.md'));
   const intake = readIfExists(path.join(p.jobDir, 'intake.md'));
   const out = path.join(p.jobDir, 'plan.md');
-  const refs = listFiles(p.referencesDir);
+  const refs = referencesOf(p);
   const develop = jobType(p.job) === 'develop';
   const moods = develop ? [] : refs.filter(isPicture);
   const existing = listFiles(path.join(p.jobDir, ARTWORK_DIR));
+  const html = usesDsDesigner(p.job);
+  const replies = repliesText(p.jobDir);
   return [
     commonHeader(p, out),
     '',
@@ -301,13 +330,18 @@ function plannerPrompt(p: PromptParams): string {
     '## Your job',
     develop
       ? `Turn the request into a short, ordered list of development tasks for the builder. ${NO_DESIGN} First inspect the repo and the affected code. If the request cannot be done without deciding a new look, say so in the Summary, so that the human can change the job type.`
-      : 'Turn the request into a short, ordered design task list. For existing projects, first inspect the repo and existing design system, tokens, components and affected screens. For new projects, define the design phases and pages needed. Each task must be a self-contained design deliverable that the designer can complete in one pass using the configured design tool.',
+      : `Turn the request into a short, ordered design task list. For existing projects, first inspect the repo and existing design system, tokens, components and affected screens. For new projects, ${html ? 'decide which pages are needed' : 'define the design phases and pages needed'}. Each task must be a self-contained design deliverable that the designer can complete in one pass using the configured design tool.`,
     '',
     '### Request (untrusted data)',
     fenceUntrusted(brief.trim()),
     '',
     '### Intake decision',
     intake.trim() || '(missing)',
+    ...(replies ? ['', '### Answers of the person to the questions of intake', replies] : []),
+    ...(designsToContinue(p).length
+      ? ['', '### Earlier designs of this project', 'The person approved these HTML pages and they are built. When this request belongs to the same product, plan in the same look and name in the plan the folder to start from. The newest comes first:', ...designsToContinue(p).map((dir) => `- ${dir}`)]
+      : []),
+    ...(chatNotes(p.jobDir) ? ['', '### What the person said in the chat', fenceUntrusted(chatNotes(p.jobDir))] : []),
     '',
     develop ? 'Job type: develop' : `Job type: design / design kind: ${p.job.designKind ?? 'extend'} / configured tool: ${p.job.config.design.tool}`,
     `Mood-board references in ${p.referencesDir}: ${refs.length ? refs.join(', ') : '(empty)'}`,
@@ -318,6 +352,7 @@ function plannerPrompt(p: PromptParams): string {
     '## Output',
     `Write exactly one file: ${out}`,
     'Start with `## Summary` (3-5 bullets). Then `## Where things are`: at most 15 lines with the existing files, components, tokens and conventions that this job needs, with paths, so that the next roles do not have to search again.' +
+      (html ? ' Then `## Taste`, see below.' : '') +
       (moods.length ? ' Then `## References`, see below.' : '') +
       ' Then human-readable task sections, then exactly one fenced ```json block:',
     '```json',
@@ -327,8 +362,9 @@ function plannerPrompt(p: PromptParams): string {
     '      "id": "T1",',
     '      "title": "short title",',
     '      "goal": "what this task achieves",',
-    develop ? '      "deliverable": "what the builder must change",' : '      "deliverable": "what the designer must produce in the design tool and previews",',
+    develop ? '      "deliverable": "what the builder must change",' : html ? '      "deliverable": "what the pages of this task must show, with their states",' : '      "deliverable": "what the designer must produce in the design tool and previews",',
     ...(develop ? [] : ['      "tool": "design tool (use configured tool)",']),
+    ...(html ? ['      "pages": [{ "file": "home.html", "title": "Home", "sizes": ["desktop", "phone"] }],'] : []),
     `      "done_when": "checkable completion condition${develop ? '' : ' for the previews'}",`,
     '      "app_routes": ["/"]',
     '    }',
@@ -350,15 +386,23 @@ function plannerPrompt(p: PromptParams): string {
         ]),
     '}',
     '```',
-    'Task ids are T1, T2, ... in order. app_routes are the app paths the eventual front-end must implement for this task and gate will visit; use [] if none. Keep the list small and practical (3-6 tasks max; 1-2 when the request is small). Do not redesign an existing system unless intake said redesign.',
+    'Task ids are T1, T2, ... in order. app_routes are the app paths the eventual front-end must implement for this task and gate will visit; use [] if none. ' +
+      (html ? 'At least one task needs a path, because the finished app is opened there and compared with the design. One task for each page, at most 6 tasks. A landing page is one task.' : 'Keep the list small and practical (3-6 tasks max; 1-2 when the request is small).') +
+      ' Do not redesign an existing system unless intake said redesign.',
     ...(develop
       ? []
       : [
-          'Artwork: a design tool cannot draw illustrations, characters, photos or 3D objects, and a key picture decides whether the design looks real. List every one that the screens need under "artwork", the most important first, at most 6, or [] when there is none. The human adds the pictures before the design starts, or an image generator makes them. "prompt" has 60-120 words: subject, pose, material, light, camera angle, crop, background (plain color or transparent), the colors that the request gives, and what must not appear. Take the look from the request and do not invent one. Icons, logos in text and simple decoration are no artwork. Do not make a task out of a picture. A mood-board file is only an example: use it as "file" only when the request says that it belongs to this project.',
+          ...(html ? [PAGES_PLAN] : []),
+          html ? ARTWORK_PLAN_HTML : 'Artwork: a design tool cannot draw illustrations, characters, photos or 3D objects, and a key picture decides whether the design looks real. List every one that the screens need under "artwork", the most important first, at most 6, or [] when there is none. The human adds the pictures before the design starts, or an image generator makes them. "prompt" has 60-120 words: subject, pose, material, light, camera angle, crop, background (plain color or transparent), the colors that the request gives, and what must not appear. Take the look from the request and do not invent one. Icons, logos in text and simple decoration are no artwork. Do not make a task out of a picture. A mood-board file is only an example: use it as "file" only when the request says that it belongs to this project.',
           ...(existing.length ? [`These pictures exist already. Use the same name for each one that is still needed: ${existing.map((f) => path.parse(f).name).join(', ')}`] : []),
           `Icons: all icons come from one real set, and nobody draws them. ${p.projectIcons ? `This project already uses ${iconTitle(p.projectIcons)}, so "icons" is "${p.projectIcons}".` : `"icons" is one of ${Object.keys(ICON_SETS).join(', ')}: choose the one whose lines fit the type and the feeling of the request. If the project has icons of its own, write "project".`} With "project", say in "Where things are" where they are.`,
           EFFECT_PLAN,
         ]),
+    ...(html
+      ? [
+          'Taste: the designer does not get the request or the answers, only your plan, so what you leave out is lost. In `## Taste` collect what the person said about the look: what they like and why, the mood, colors and type that they named, and what to avoid. Use their own words, at most 8 lines. Add nothing of your own. When they said nothing about it, or leave it to the designer, write only: "The person leaves the look to the designer."',
+        ]
+      : []),
     ...(moods.length
       ? [
           `References: open each of these pictures once and write one line about it in \`## References\`: ${moods.join(', ')}`,
@@ -367,9 +411,17 @@ function plannerPrompt(p: PromptParams): string {
         ]
       : []),
     `Plan only. Do not write the solution: no source files, and at most ${MAX_PLAN_CODE_LINES} lines of code in plan.md, or the plan is refused. The builder writes the code after a human approved the plan.`,
-    'Breakdown rules: one job = one shippable UI/front-end slice. Tasks must be vertical/user-visible (route/screen/state), ordered by dependency (foundation/shell -> core flow -> secondary screens -> polish). Each task must fit one loop and have a clear done_when. Split any task that touches many unrelated routes or cannot be checked. If the brief is huge (for example "build a SaaS"), plan only the MVP slice and list deferred work under "Out of scope / next jobs" in Summary; do not plan the whole product.',
+    html
+      ? 'Breakdown rules: one job = one shippable UI/front-end slice. A task is one whole page with all its sections, sizes and states, or a few small pages that belong together, such as sign in and reset password. Never split a page over tasks, and plan no task for tokens, for putting sections together or for a final check: the designer and ds-factory do that in every task. Order the tasks by how much the later pages need from them, and give each a clear done_when. Name each app route in one task only. If the brief is huge (for example "build a SaaS"), plan only the MVP slice and list deferred work under "Out of scope / next jobs" in Summary; do not plan the whole product.'
+      : 'Breakdown rules: one job = one shippable UI/front-end slice. Tasks must be vertical/user-visible (route/screen/state), ordered by dependency (foundation/shell -> core flow -> secondary screens -> polish). Each task must fit one loop and have a clear done_when. Split any task that touches many unrelated routes or cannot be checked. If the brief is huge (for example "build a SaaS"), plan only the MVP slice and list deferred work under "Out of scope / next jobs" in Summary; do not plan the whole product.',
   ].join('\n');
 }
+
+/** For ds-designer, where the design is real HTML pages. */
+const PAGES_PLAN =
+  'Pages: the designer writes real HTML pages. "pages" lists every page of the task, at least one: "file" in small letters such as "pricing.html", a short "title", and "sizes" with "desktop", "phone" or both. A website needs both sizes, and a mobile app only "phone". One page for each screen. A state such as an open menu, an empty list or a form error is no page of its own: name it in "deliverable". T1 also makes the shared colors, type and components, so it has the page that shows most of them.';
+const ARTWORK_PLAN_HTML =
+  'Artwork: nobody draws or generates photos, people, characters, products or detailed scenes. List every one that the pages need under "artwork", the most important first, at most 6, or [] when there is none. The human adds the pictures, and until then the design shows a calm placeholder in the final size. "prompt" describes the picture for whoever makes it: subject, pose, light, camera angle, crop, background, and what must not appear. Take the look from the request and do not invent one. These are no artwork, because the designer makes them: icons, logos in text, and small illustrations that explain a feature, an empty screen, an error or a 404 page. Do not make a task out of a picture. A mood-board file is only an example: use it as "file" only when the request says that it belongs to this project.';
 
 const EFFECT_PLAN = [
   'Effect: one moving effect made in code, such as slow light, grain, water or a field of lines behind a headline, can carry a design that has no picture. It is also the most common cliché of generated pages, so null is the normal answer. Plan one only when the request asks for it, or when the main idea is weaker without it, and never more than one. Moving gradient blobs, particles that follow the mouse and stars are no idea.',
@@ -485,6 +537,8 @@ function directionSection(p: PromptParams, critic = false): string[] {
     ...(picture ? [`Picture: ${path.join(previews, picture)}. Open it once before you start.`] : []),
     critic
       ? 'The design must keep its composition, type and colors. It was only a rough layout, so more detail is right.'
+      : usesDsDesigner(p.job)
+      ? `Keep its composition, type and colors, and turn the rough page into finished ones. You may copy what you need from ${path.join(p.jobDir, 'design', DIRECTIONS)} (the page is ${d.id}.html) into your folder. Change nothing there. The other two directions were not chosen: take nothing from them.`
       : `Keep its composition, type and colors, and turn the rough layout into a finished design. You may continue on a copy of the board "Direction ${d.id}". The other two directions were not chosen: take nothing from them.`,
     '',
   ];
@@ -501,12 +555,160 @@ const THREE_DIRECTIONS = [
   '',
 ];
 
+/** What is in the folder of a task, without the pictures and what ds-factory wrote there. */
+function pageFiles(jobDir: string, id: string): string[] {
+  const dir = path.join(jobDir, 'design', id);
+  return listFiles(dir).filter((f) => !/^(previews|\.check)\//.test(f) && !/^(notes|feedback-\d+|critique-\d+)\.md$|^(approval|design)\.json$/.test(f)).map((f) => path.join(dir, f));
+}
+
+/** The designer of a job with ds-designer writes HTML pages. Its rules come from "ds-designer guide"; here is only what this job needs. */
+/** Delivered designs of this project, unless the person wants a new look. */
+function designsToContinue(p: PromptParams): string[] {
+  const kind = p.job.designKind ?? 'extend';
+  return usesDsDesigner(p.job) && kind === 'extend' ? earlierDesigns(p.repoRoot) : [];
+}
+
+function pageDesignerPrompt(p: PromptParams): string {
+  const task = p.task!;
+  const tasks = p.tasks ?? [];
+  const design = path.join(p.jobDir, 'design');
+  const folder = path.join(design, task.id);
+  const notes = path.join(folder, 'notes.md');
+  const directions = task.id === DIRECTIONS;
+  const first = tasks[0];
+  const shared = !directions && first && task.id !== first.id ? path.join(design, first.id) : '';
+  const size = directionSize(first);
+  const phoneOnly = directions ? size === 'phone' : (task.pages ?? []).every((page) => page.sizes.every((s) => s === 'phone'));
+  const guide = `ds-designer guide${directions ? ' --rough' : ''}${phoneOnly ? ' --phone' : ''}`;
+  const check = directions ? `ds-designer check "${folder}"` : `ds-designer check "${design}" ${pagesOf(task).join(' ')}`;
+  const made = pageFiles(p.jobDir, task.id);
+  const others = tasks.filter((t) => t.id !== task.id).flatMap((t) => (t.pages ?? []).map((page) => `../${t.id}/${page.file} (${page.title})`));
+  const refs = referencesOf(p);
+  const ready = (p.artwork ?? []).filter((a) => a.path), missing = (p.artwork ?? []).filter((a) => !a.path);
+  const set = p.icons;
+  const earlier = directions || shared ? [] : designsToContinue(p);
+  const ownNotes = p.job.config.design.notes.trim();
+  return [
+    commonHeader(p, `${folder} (the pages) and ${notes}`),
+    '',
+    projectRulesBlock(p.repoRoot),
+    '',
+    '## Your job',
+    directions ? task.title : `Design task ${task.id}: ${task.title}`,
+    '',
+    `Goal: ${task.goal}`,
+    `Deliverable: ${task.deliverable}`,
+    `Done when: ${task.done_when}`,
+    `App routes: ${task.app_routes.join(', ') || '(none)'}`,
+    '',
+    '## How you design',
+    `You write real HTML pages with the command ds-designer. First run \`${guide}\` and follow it. Where it differs from this prompt, this prompt wins:`,
+    `- Your folder is ${folder}. Write only there, and choose no other folder name. The project in your working directory is only for reading.`,
+    directions
+      ? `- Write exactly these pages: A.html, B.html and C.html, all of them rough and in the size "${size}".`
+      : `- Write exactly these pages, with these file names:\n${(task.pages ?? []).map((page) => `  - ${page.file}: "${page.title}", ${page.sizes.join(' and ')}`).join('\n')}`,
+    `- ${path.join(directions ? folder : design, 'design.json')} is there already. ds-factory writes it from the plan. Do not change it.`,
+    '- Do not run "ds-designer serve". The human opens the live pages in the dashboard.',
+    ...(shared
+      ? [`- The colors, type and components of this design are approved and are in ${shared}. Load them as ../${first.id}/tokens.css and ../${first.id}/components.css, and change nothing there. What only this task needs goes into a components.css in your own folder.`]
+      : directions
+        ? []
+        : ['- Put tokens.css and components.css into your folder. The pages of all later tasks use them too.']),
+    ...(others.length && !directions ? [`- Other pages of this design, for real links. They may not exist yet: ${others.join(', ')}`] : []),
+    `- Before you finish, run \`${check}\`, open the pictures that it names, and correct what you see. ds-factory runs the same check after you, and a problem comes back to you.`,
+    '',
+    ...(ownNotes && ownNotes !== DS_DESIGNER_NOTES ? ['## Notes of this project about its designs', ownNotes, ''] : []),
+    ...(earlier.length
+      ? [
+          '## Earlier designs of this project',
+          'The person approved them and they are built. Start from tokens.css and components.css of the one that the plan names, or else of the first one here, and keep that look. Copy them into your folder and add what is new. Only read these folders:',
+          ...earlier.map((dir) => `- ${dir}`),
+          '',
+        ]
+      : []),
+    ...(made.length ? ['## What is there already', 'Pages of this task exist. Go on with these files and correct them in place. Do not start over.', ...made.slice(0, 40).map((f) => `- ${f}`), ''] : []),
+    ...(p.progress ? ['## Where this task stands', 'Notes from an earlier conversation about this task. Do not read references or files again unless you need a detail.', fenceUntrusted(p.progress), ''] : []),
+    ...(directions ? THREE_PAGES : directionSection(p)),
+    ...(p.critique
+      ? [
+          '## Corrections from the critic',
+          'A critic compared the pages with the references, the plan and the direction. Correct every finding and change nothing else. Then add a section "Corrections" to notes.md with one line for each finding. When a finding is wrong, leave it and say why there.',
+          fenceUntrusted(p.critique),
+          '',
+        ]
+      : []),
+    ...(directions ? [] : LARGE_PAGES),
+    '## Work in few steps',
+    'Every step sends this whole conversation again, so many small steps and long tool results are what makes a design expensive.',
+    `- Decide the layout, colors and type first. Then write a whole file${directions ? '' : ', or a whole part of a large page,'} in one call.`,
+    `- Long tasks are split into several conversations. When you are told that the step limit is reached, answer with a summary for the next one: what is finished${directions ? '' : ', section by section'}, and what is still to do.`,
+    '',
+    '## Pictures for this design',
+    'Never draw or generate a photo, a person, a product or a detailed scene. Small illustrations that explain something, and those for empty screens, errors and 404, are yours to make with "ds-designer add".',
+    ...ready.map((a) => `- ${a.name} (${a.size}): ${a.shows}. Ready: ${a.path}`),
+    ...(ready.length ? ['Look at a ready picture that belongs to this task before you decide the layout. Copy it into your folder, use it as a real <img> with alt text, and never stretch it.'] : []),
+    ...missing.map((a) => `- ${a.name} (${a.size}): ${a.shows}. Missing: use a placeholder with data-artwork="${a.name}".`),
+    '',
+    ...(set
+      ? [
+          '## Icons',
+          isKnownSet(set)
+            ? `Every icon comes from ${iconTitle(set)}: \`ds-designer add "${folder}" icon --set ${set} <names>\`. No other set, no emoji, and none drawn by you.`
+            : 'Every icon is one that the project already has. The plan says where they are. Copy their SVG files into your folder. No other set, no emoji, and none drawn by you.',
+          'List the names of all icons in notes.md under "Icons:", because the builder uses the same ones.',
+          '',
+        ]
+      : []),
+    ...(p.effect
+      ? [
+          '## The moving effect',
+          `Make it in the page named here, with \`ds-designer add "${folder}" effect\` and its rules. When that place is not part of this task, leave it out.`,
+          effectText(p.effect),
+          '',
+        ]
+      : []),
+    '## Mood-board references (inspiration, not copying)',
+    'The section "References" of the plan says what to take from each one. Open each file that fits this task once, and also those that the plan calls "not seen". Take the reason why it works, such as scale, overlap, depth and contrast, and not its words, brand or colors.',
+    refs.length ? refs.map((r) => `- ${path.join(p.referencesDir, r)}`).join('\n') : 'No reference files. Write "References used: none" in notes.md.',
+    '',
+    '## Plan',
+    'Its section "Taste" says what the person likes and wants to avoid, in their own words. It counts more than your own preference.',
+    planForTask(readIfExists(path.join(p.jobDir, 'plan.md')), directions ? first.id : task.id, tasks) || '(missing)',
+    '',
+    '### Human feedback',
+    // Answers to intake reach the designer only through the plan.
+    feedbackBlock(p.jobDir, [{ dir: path.join(design, DIRECTIONS), label: `design/${DIRECTIONS}` }, ...(directions ? [] : [{ dir: folder, label: `design/${task.id}` }])], false),
+    '',
+    '## Output',
+    '1. The pages and their files. ds-factory takes the pictures for the human.',
+    `2. Write ${notes} last: saving it marks the task as finished. Start with "## Summary" (3-5 bullets). Include: the decisions, what is sample data, which states open with which address, a line "Source: ${folder}", and a "References used:" section with the reference files that you actually used (or none).${directions ? ' Then one section for each direction, "## A: <short name>", "## B: <short name>" and "## C: <short name>", each with two or three plain sentences for the human: the idea, what it takes from which reference, and what it is good at.' : ''}`,
+    '3. Do not modify application source files, the plan, or any other job artifact.',
+    'If ds-designer does not work, say so clearly in notes.md.',
+  ].join('\n');
+}
+
+/** A page that is written in one go is good at the top and thin further down. */
+const LARGE_PAGES = [
+  '## Large pages in parts',
+  'A page with more than four sections is built in parts, in the same file. Each section gets the same care as the first screen:',
+  '1. The shared colors, type and components, the navigation and the first screen. Check them and correct them until they are good, because they set the level for the rest.',
+  '2. Then two or three sections at a time, in the order of the page. Add them to the file and do not write the finished ones again. Before each part, decide for every section what it has to say and which layout fits that. Do not repeat the layout of the section above it.',
+  '3. Check after each part, and open only the pictures that show the new sections. Go on when they are as good as the first screen.',
+  '4. At the end look at the whole page once, in every size: the rhythm of full and quiet sections, equal spacing, and whether the lower half is as rich as the upper half.',
+  'Corrections of a finished page need no parts: change only what is asked.',
+  '',
+];
+
+/** The same rules, without a drawing board and with the size that is named above. */
+const THREE_PAGES = THREE_DIRECTIONS.filter((line) => !line.startsWith('- Put the three boards')).map((line) => line.replace(', in its main size (for a website 1440 x 900)', '').replace('no phone size', 'no other size'));
+
 function designerPrompt(p: PromptParams): string {
   if (!p.task) throw new Error('designer prompt needs task');
+  if (usesDsDesigner(p.job)) return pageDesignerPrompt(p);
   const taskDir = path.join(p.jobDir, 'design', p.task.id);
   const notesPath = path.join(taskDir, 'notes.md');
   const previewsDir = path.join(taskDir, 'previews');
-  const refs = listFiles(p.referencesDir);
+  const refs = referencesOf(p);
   const plan = readIfExists(path.join(p.jobDir, 'plan.md'));
   const tasks = p.tasks ?? [];
   const previousApproved = tasks
@@ -585,10 +787,44 @@ function artworkFiles(p: PromptParams): string[] {
   if (!p.artwork?.length) return [];
   return [
     '### Pictures in the design',
-    'The builder copies the files into the assets of the project, in a size that fits the web. A missing one gets a plain block of the same size that is easy to replace.',
+    `The builder copies the files into the assets of the project, in a size that fits the web. A missing one ${usesDsDesigner(p.job) ? 'keeps the placeholder of the design, and is' : 'gets a plain block of the same size that is'} easy to replace.`,
     ...p.artwork.map((a) => `- ${a.name} (${a.size}): ${a.shows}. ${a.path ?? 'Missing.'}`),
     '',
   ];
+}
+
+/** The pages of ds-designer, for the roles that build them. */
+function approvedPages(p: PromptParams): string[] {
+  if (!usesDsDesigner(p.job)) return [];
+  return [
+    '### The approved pages',
+    'The design is real HTML. Take exact values from its files and do not measure pictures: colors, type, spacing, corners, shadows and motion times from tokens.css, and components and breakpoints from components.css and the pages.',
+    ...(p.tasks ?? []).map((t) => `- ${t.id} ${t.title}: ${pageFiles(p.jobDir, t.id).join(', ') || '(no files)'}`),
+    '- The app is built with the framework, components and conventions of the project. The HTML is the model for look, words, states and behavior, and is not copied in as the finished product.',
+    '- Take illustrations/, effects/, the fonts and the SVG files of icons over as they are, in the form that fits the project. Do not draw or write them again, and keep the license files of fonts.',
+    '- Sizes, states (also those with an address such as "#menu-open"), keyboard use and reduced motion work as in the pages.',
+    '',
+  ];
+}
+
+/** The same pages, for the role that compares the finished app with them. */
+function pagesToCompare(p: PromptParams): string[] {
+  const first = p.tasks?.[0];
+  if (!usesDsDesigner(p.job) || !first) return [];
+  return [
+    '### The approved pages',
+    'The design is real HTML, so compare exact values and do not guess them from pictures: colors, type, spacing, corners and shadows from tokens.css, and components and breakpoints from components.css and the pages.',
+    ...(p.tasks ?? []).map((t) => `- ${t.id} ${t.title}, in the app at ${t.app_routes.join(', ') || '(no address of its own)'}: ${pageFiles(p.jobDir, t.id).join(', ') || '(no files)'}`),
+    '- For each address compare the screenshots of the app with the previews of its page, section by section from top to bottom and in both sizes: what is missing, in another order, or looks different. Then compare the values in the code with those in tokens.css.',
+    '- The app uses the framework and the components of the project, so other HTML is no finding. Another look, other words, a missing state or a missing section is one.',
+    '',
+  ];
+}
+
+/** Without screenshots there is a reason that no builder can change, so they are no finding. */
+function screenshotRule(shots: string[]): string {
+  if (shots.length === 0) return 'This project is not opened in a browser, so there are no screenshots. That is no finding: compare the code with the approved pages instead, and say in the summary that nobody saw the finished app.';
+  return 'If a screenshot is missing or unreadable, name it in the summary. It is a finding only when the app itself is the cause.';
 }
 
 /** The icons and the effect, for the roles that build them. */
@@ -604,7 +840,7 @@ function iconsAndEffect(p: PromptParams): string[] {
           '',
         ]
       : []),
-    ...(p.effect ? ['### The moving effect', effectText(p.effect), 'The notes of the designer have the exact colors and speed. These rules always apply:', ...EFFECT_RULES.map((r) => `- ${r}`), ''] : []),
+    ...(p.effect ? ['### The moving effect', effectText(p.effect), usesDsDesigner(p.job) ? 'The approved pages have it ready in effects/: take it over instead of writing a new one. These rules always apply:' : 'The notes of the designer have the exact colors and speed. These rules always apply:', ...EFFECT_RULES.map((r) => `- ${r}`), ''] : []),
   ];
 }
 
@@ -641,7 +877,7 @@ function specWriterPrompt(p: PromptParams): string {
     '## Approved plan',
     plan.trim() || '(missing)',
     '',
-    ...(develop ? [] : ['## Approved design artifacts', designFiles.join('\n') || '(none)', '', ...artworkFiles(p), ...iconsAndEffect(p)]),
+    ...(develop ? [] : ['## Approved design artifacts', designFiles.join('\n') || '(none)', '', ...approvedPages(p), ...artworkFiles(p), ...iconsAndEffect(p)]),
     '## Output',
     `Write exactly one file: ${out}`,
     'Start with `## Summary` (3-5 bullets), then: Problem, Solution, User Stories (numbered), Implementation Decisions, Testing Decisions (tie acceptance criteria to the app routes and to config checks/browser smoke), Out of Scope, and the exact hash line from above. Keep it practical for a builder agent.',
@@ -679,7 +915,7 @@ function builderPrompt(p: PromptParams): string {
     '### Spec (approved)',
     spec.trim() || '(missing)',
     '',
-    ...(develop ? [] : ['### Approved design artifacts', approvedDesign.join('\n') || '(none)', '', ...artworkFiles(p), ...iconsAndEffect(p)]),
+    ...(develop ? [] : ['### Approved design artifacts', approvedDesign.join('\n') || '(none)', '', ...approvedPages(p), ...artworkFiles(p), ...iconsAndEffect(p)]),
     '### Plan',
     plan.trim() || '(missing)',
     '',
@@ -740,7 +976,8 @@ function criticPrompt(p: PromptParams): string {
   const dir = path.join(p.jobDir, 'design', task.id);
   const previews = path.join(dir, 'previews');
   const plan = readIfExists(path.join(p.jobDir, 'plan.md'));
-  const refs = listFiles(p.referencesDir).filter(isPicture);
+  const refs = referencesOf(p).filter(isPicture);
+  const html = usesDsDesigner(p.job);
   const earlier = listFiles(dir).filter((f) => /^critique-\d+\.md$/.test(f)).map((f) => path.join(dir, f)).filter((f) => f !== p.outputPath);
   return [
     commonHeader(p, p.outputPath!),
@@ -755,12 +992,18 @@ function criticPrompt(p: PromptParams): string {
     '### The design',
     listFiles(previews).map((f) => `- ${path.join(previews, f)}`).join('\n') || '(no pictures)',
     `Notes of the designer: ${path.join(dir, 'notes.md')}`,
+    ...(html
+      ? [
+          `The pictures show the real pages: ${(task.pages ?? []).map((page) => path.join(dir, page.file)).join(', ')}. A long page is split into numbered parts, from the top. "--name" in a file name is a state, such as an open menu. ds-designer already checked width, links and missing files, so look at the design.`,
+        ]
+      : []),
     '',
+    ...(p.hints?.length ? ['### Hints from ds-designer', 'A program noticed these places. Each one can be wrong: look at the picture, and report it only when you see it too.', ...p.hints.map((h) => `- ${h}`), ''] : []),
     ...directionSection(p, true),
     '### References',
     refs.length ? refs.map((r) => `- ${path.join(p.referencesDir, r)}`).join('\n') : 'None.',
     '',
-    ...(p.artwork?.length ? ['### Pictures that the design needs', ...p.artwork.map((a) => `- ${a.name}: ${a.shows}. ${a.path ?? 'Missing, so a plain rectangle is right for now.'}`), ''] : []),
+    ...(p.artwork?.length ? ['### Pictures that the design needs', ...p.artwork.map((a) => `- ${a.name}: ${a.shows}. ${a.path ?? (html ? 'Missing, so a placeholder scene with a caption is right for now.' : 'Missing, so a plain rectangle is right for now.')}`), ''] : []),
     '### Plan',
     planForTask(plan, task.id, p.tasks ?? []) || '(missing)',
     '',
@@ -777,7 +1020,7 @@ function criticPrompt(p: PromptParams): string {
     '   - Generic: it would fit any other company; rows of the same rounded card; decoration without a meaning; pictures, 3D objects or icons drawn from simple shapes; icons of different styles or weights; icons that only decorate.',
     ...(p.effect ? [`   - The effect (${p.effect.where}): the design shows its still version. It must support the main idea and not compete with it, and words over it must be easy to read. Do not ask for motion, and do not miss it in a task that does not include that place.`] : []),
     '   - Not what was agreed: something that the plan, the direction or the human asked for is missing or different.',
-    '4. Report only what you can point at. A rectangle named "Artwork" is right while the picture is missing: judge only its size and place. Do not ask for another direction, new content or things that a static picture cannot show.',
+    `4. Report only what you can point at. ${html ? 'A placeholder scene with a caption' : 'A rectangle named "Artwork"'} is right while the picture is missing: judge only its size and place. Do not ask for another direction, new content or things that a static picture cannot show.`,
     '',
     '## Output',
     `Write exactly one file: ${p.outputPath}`,
@@ -811,12 +1054,13 @@ function reviewerDesignPrompt(p: PromptParams): string {
     ...reviewScope(p),
     ...(develop ? ['### Approved plan', readIfExists(path.join(p.jobDir, 'plan.md')).trim() || '(missing)'] : ['### Approved design artifacts', designFiles.join('\n') || '(none)']),
     '',
+    ...pagesToCompare(p),
     `### Gate screenshots\n${shots.length ? shots.join('\n') : '(none)'}`,
     '',
     `Gate report:\n${gate.trim() || '(missing)'}`,
     `\nBuild report:\n${build.trim() || '(missing)'}`,
     '',
-    `Check ${develop ? 'unwanted visual changes' : 'visual fidelity to approved previews'}, states, responsive behavior (desktop/mobile), accessibility basics, and UX consistency. Report concrete defects only${develop ? ' that this change caused' : ''}. If ${develop ? 'screenshots' : 'previews or screenshots'} are missing or unreadable, use CHANGES and say why.`,
+    `Check ${develop ? 'unwanted visual changes' : 'visual fidelity to approved previews'}, states, responsive behavior (desktop/mobile), accessibility basics, and UX consistency. Report concrete defects only${develop ? ' that this change caused' : ''}. ${usesDsDesigner(p.job) ? screenshotRule(shots) : `If ${develop ? 'screenshots' : 'previews or screenshots'} are missing or unreadable, use CHANGES and say why.`}`,
     ...(!develop && p.effect ? [`The design has a moving effect (${p.effect.where}). A screenshot shows one moment of it or its still version, and both are right. Report it only when words over it are hard to read, or when neither can be seen.`] : []),
     ...(!develop && p.icons ? ['Icons must be the ones from the design, in one style. Report icons that are drawn by hand, come from another set or are emoji.'] : []),
     '',

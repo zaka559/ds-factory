@@ -10,44 +10,20 @@ import { isGitRepo, repoRootOf } from '../core/git.js';
 import { isJobLocked, isRunActive } from '../core/lock.js';
 import { startRun, type StartRun } from '../core/background.js';
 import { waitsForChat } from '../core/openRoles.js';
-import { imageExt, parseDirections, parseJobType, parsePlan } from '../core/contracts.js';
+import { DIRECTION_IDS, imageExt, parseDirections, parseJobType, parsePlan } from '../core/contracts.js';
 import { artworkOf, lookOf } from '../core/artwork.js';
+import { messagesOf } from '../core/messages.js';
 import { iconTitle } from '../core/icons.js';
 import { criticText, DIRECTIONS } from '../core/directions.js';
-import { addArtwork, approveJob, feedbackJob, requestChanges, retryJob } from '../commands/actions.js';
+import { pagesOf, serveDesign, usesDsDesigner, type LiveDesign } from '../core/dsDesigner.js';
+import { missingPhotos } from '../core/stageHint.js';
+import { addArtwork, approveJob, feedbackJob, rejectJob, replyJob, requestChanges, retryJob, stopJob } from '../commands/actions.js';
 import { PAGE } from './page.js';
 
-/** Starts "ds-factory run <job>" and calls `done` when it ends, with what went wrong if it failed. */
 /** The bullets under "## Summary" of a document that an agent wrote. */
 function summaryOf(markdown: string): string[] {
   const section = /^\s*##\s+Summary[^\n]*\n([\s\S]*?)(?=^#|^```|(?![\s\S]))/im.exec(markdown.replace(/\r\n/g, '\n'))?.[1] ?? '';
   return section.split('\n').map((l) => l.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean).slice(0, 6);
-}
-
-interface Message {
-  about: string;
-  text: string;
-  at: string;
-}
-
-/** What the person told the agents, newest first. The files start with a summary for the agents, which is left out. */
-function messagesOf(dir: string): Message[] {
-  const found: Message[] = [];
-  const read = (folder: string, name: string, about: (summary: string) => string): void => {
-    const file = path.join(folder, name);
-    const [, summary, text] = /^## Summary\n((?:- .*\n)*)\n?([\s\S]*)$/.exec(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')) ?? ['', '', ''];
-    found.push({ about: about(summary), text: text.trim() || (/changed the job type.*? to (\w+)/.exec(summary)?.[0] ?? summary.trim()), at: fs.statSync(file).mtime.toISOString() });
-  };
-  for (const name of fs.readdirSync(dir)) {
-    if (/^feedback-\d+\.md$/.test(name)) read(dir, name, (summary) => (/to the plan/.test(summary) ? 'about the plan' : 'to the builder'));
-    else if (/^reply-\d+\.md$/.test(name)) read(dir, name, () => 'answered a question');
-    else if (/^redesign-\d+\.md$/.test(name)) read(dir, name, () => 'asked to start again');
-  }
-  const design = path.join(dir, 'design');
-  for (const task of fs.existsSync(design) ? fs.readdirSync(design).filter((n) => n === DIRECTIONS || /^T\d+$/.test(n)) : []) {
-    for (const name of fs.readdirSync(path.join(design, task)).filter((n) => /^feedback-\d+\.md$/.test(n))) read(path.join(design, task), name, () => (task === DIRECTIONS ? 'about the directions' : `about design ${task.slice(1)}`));
-  }
-  return found.sort((a, b) => b.at.localeCompare(a.at));
 }
 
 interface DashboardHandle {
@@ -75,6 +51,9 @@ interface Preview {
   url: string;
 }
 
+/** Part 10 of a long page comes after part 2. */
+const byNumber = (a: string, b: string): number => a.localeCompare(b, 'en', { numeric: true });
+
 function designPreviews(repoRoot: string, id: string): Preview[] {
   const designDir = path.join(jobDir(repoRoot, id), 'design');
   if (!fs.existsSync(designDir)) return [];
@@ -84,7 +63,7 @@ function designPreviews(repoRoot: string, id: string): Preview[] {
     for (const sub of ['previews', 'round-shots']) {
       const pdir = path.join(designDir, taskEntry.name, sub);
       if (!fs.existsSync(pdir)) continue;
-      for (const f of fs.readdirSync(pdir).sort()) {
+      for (const f of fs.readdirSync(pdir).sort(byNumber)) {
         if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
         const rel = `design/${taskEntry.name}/${sub}/${f}`;
         previews.push({ task: taskEntry.name, rel, label: `${taskEntry.name} ${f}`, url: `/files/${encodeURIComponent(id)}/${rel.split('/').map(encodeURIComponent).join('/')}` });
@@ -138,6 +117,7 @@ function jobSummary(job: Job, repoRoot: string): Record<string, unknown> {
     checking: job.stage === 'design' && job.critic?.next === 'critic',
     maxRounds: job.config.max_rounds,
     seconds: Math.round(job.metrics.reduce((sum, m) => sum + m.seconds, 0)),
+    tokens: job.metrics.reduce((sum, m) => sum + (m.tokens ?? 0), 0),
     costUsd: job.metrics.reduce((sum, m) => sum + (m.costUsd ?? 0), 0),
     error: job.error?.split('\n')[0],
     cover,
@@ -164,7 +144,7 @@ function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
     if (!entry.isDirectory() || !/^round-\d+$/.test(entry.name)) continue;
     const shotsDir = path.join(dir, entry.name, 'shots');
     if (!fs.existsSync(shotsDir)) continue;
-    for (const f of fs.readdirSync(shotsDir).sort()) {
+    for (const f of fs.readdirSync(shotsDir).sort(byNumber)) {
       if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
       const rel = `${entry.name}/shots/${f}`;
       previews.push({ task: entry.name, rel, label: `${entry.name} ${f}`, url: `/files/${encodeURIComponent(job.id)}/${rel.split('/').map(encodeURIComponent).join('/')}` });
@@ -204,6 +184,8 @@ function jobDetail(job: Job, repoRoot: string): Record<string, unknown> {
     artwork,
     look: { ...look, ...(look.icons ? { icons: iconTitle(look.icons) } : {}) },
     critic: job.stage === 'design-review' && job.critic ? criticText(job.critic) : undefined,
+    html: usesDsDesigner(job),
+    missingPhotos: ['design-review', 'final-review', 'done'].includes(job.stage) ? missingPhotos(job) : [],
   };
 }
 
@@ -254,7 +236,7 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
   const refuseSecondRun = (): void => {
     if (started || isRunActive(repoRoot)) throw new Error(`Cannot start a run: ${runningJob() ?? 'another job'} is running. Only one job runs at a time.`);
   };
-  const startRun = (id: string): void => {
+  const runJob = (id: string): void => {
     const job = loadJob(repoRoot, id);
     if (!RUNNABLE_STAGES.includes(job.stage)) throw new Error(`Cannot run job ${id}: it is at "${job.stage}".`);
     refuseSecondRun();
@@ -266,6 +248,27 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
       started = undefined;
       if (problem) runProblems.set(id, problem);
     });
+  };
+
+  /** One live view for each folder, started when somebody opens it and ended together with the dashboard. */
+  const live = new Map<string, Promise<LiveDesign>>();
+  const openLive = async (id: string, pick: unknown): Promise<string> => {
+    const job = loadJob(repoRoot, id);
+    if (!usesDsDesigner(job) || !['direction-review', 'design-review', 'final-review'].includes(job.stage)) throw new Error(`Cannot open a live design: job ${id} has no design to judge now.`);
+    const dir = jobDir(repoRoot, job.id);
+    const directions = job.stage === 'direction-review';
+    const folder = directions ? `design/${DIRECTIONS}` : 'design';
+    const key = path.join(dir, folder);
+    let view = live.get(key);
+    if (!view) {
+      view = serveDesign(dir, folder);
+      live.set(key, view);
+      const forget = (): boolean => live.get(key) === view && live.delete(key);
+      view.then((v) => v.ended.then(forget), forget);
+    }
+    const task = directions ? undefined : parsePlan(fs.readFileSync(path.join(dir, 'plan.md'), 'utf8'), true)[job.taskIndex];
+    const page = task ? pagesOf(task)[0] : `${DIRECTION_IDS.find((d) => d === pick) ?? 'A'}.html`;
+    return `${new URL('/', (await view).address).href}?page=${encodeURIComponent(page)}`;
   };
 
   const checkToken = (req: http.IncomingMessage): boolean => {
@@ -351,7 +354,7 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
           return void fs.createReadStream(file).pipe(res);
         }
 
-        const actionMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(approve|request-changes|feedback|run|retry)$/);
+        const actionMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(approve|request-changes|feedback|reply|reject|stop|run|retry|live)$/);
         if (method === 'POST' && actionMatch) {
           if (!checkSameOrigin(req)) {
             sendJson(res, 403, { error: 'Cross-origin request refused' });
@@ -371,6 +374,7 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
             return;
           }
           try {
+            if (action === 'live') return sendJson(res, 200, { ok: true, url: await openLive(id, body.pick) });
             let result;
             // Checked before the decision is saved, so that "approve and run" or "send and run" is done completely or not at all.
             const run = action === 'run' || action === 'retry' || body.run === true;
@@ -378,18 +382,21 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
             if (action === 'approve') {
               const note = typeof body.note === 'string' ? body.note : undefined;
               const pick = typeof body.pick === 'string' ? body.pick : undefined;
-              result = await approveJob(repoRoot, id, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), approver: 'dashboard' });
+              result = await approveJob(repoRoot, id, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), approver: 'dashboard', via: 'dashboard' });
             } else if (action === 'request-changes') {
               const type = body.type === undefined ? undefined : parseJobType(body.type);
               result = await requestChanges(repoRoot, id, typeof body.message === 'string' ? body.message : '', type);
-            } else if (action === 'feedback') {
-              result = await feedbackJob(repoRoot, id, typeof body.message === 'string' ? body.message : '');
+            } else if (action === 'feedback' || action === 'reply' || action === 'reject') {
+              const send = { feedback: feedbackJob, reply: replyJob, reject: rejectJob }[action];
+              result = await send(repoRoot, id, typeof body.message === 'string' ? body.message : '');
+            } else if (action === 'stop') {
+              result = await stopJob(repoRoot, id);
             } else if (action === 'retry') {
               result = await retryJob(repoRoot, id);
             } else {
               result = { job: loadJob(repoRoot, id), message: '' };
             }
-            if (run) startRun(result.job.id);
+            if (run) runJob(result.job.id);
             sendJson(res, 200, { ok: true, message: run ? 'The agents are working on it.' : result.message, job: jobSummary(result.job, repoRoot) });
           } catch (err) {
             const msg = (err as Error).message;
@@ -471,6 +478,9 @@ export async function startDashboard(cwd: string, port = 4317, opts: { token?: s
     url: `http://127.0.0.1:${boundPort}/?token=${token}`,
     port: boundPort,
     token,
-    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+    close: async () => {
+      await Promise.allSettled([...live.values()].map(async (view) => (await view).close()));
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    },
   };
 }

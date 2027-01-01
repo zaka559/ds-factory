@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { commandExists, spawnCommand } from '../adapters/process.js';
 import { CONFIG_REL } from '../core/config.js';
+import { dsDesignerState, type DsDesignerState } from '../core/dsDesigner.js';
 import type { ProjectConfig, ProjectSection } from '../core/types.js';
 import { joinCatalogue, type Catalogue } from './models.js';
 import type { Detection, HarnessDetection, HarnessName, McpServer, ModelInfo, RulesAnswers } from './types.js';
@@ -17,11 +18,13 @@ export interface DetectDeps {
   run(command: string, args: string[], cwd: string): Promise<string | undefined>;
   exists(command: string): boolean;
   readText(file: string): string | undefined;
+  /** Left out = not checked. */
+  dsDesigner?(): DsDesignerState;
   /** Left out = no network. */
   fetchCatalogue?(): Promise<Catalogue | undefined>;
 }
 
-export const realDeps: DetectDeps = {
+const realDeps: DetectDeps = {
   async run(command, args, cwd) {
     try {
       const res = await spawnCommand(command, args, { cwd, timeoutMs: COMMAND_TIMEOUT_MS, shell: process.platform === 'win32' });
@@ -31,6 +34,7 @@ export const realDeps: DetectDeps = {
     }
   },
   exists: commandExists,
+  dsDesigner: dsDesignerState,
   readText(file) {
     try {
       return fs.readFileSync(file, 'utf8');
@@ -134,7 +138,8 @@ export async function detectSetup(cwd: string, deps: DetectDeps = realDeps): Pro
   const harnesses = await Promise.all(
     (Object.keys(HARNESS_COMMANDS) as HarnessName[]).map((name) => detectHarness(name, HARNESS_COMMANDS[name], cwd, deps)),
   );
-  return { harnesses, ...detectProject(cwd) };
+  const dsDesigner = deps.dsDesigner?.();
+  return { harnesses, ...(dsDesigner ? { dsDesigner } : {}), ...detectProject(cwd) };
 }
 
 /** The harnesses of an existing config, with their configured commands. Uses local data only. */

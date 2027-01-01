@@ -4,6 +4,8 @@ import type { AgentRequest, AgentResult, AgentUsage, Job, PlanTask, Role, RunRep
 import { resolveRole } from './config.js';
 import { buildPrompt, usesPenpot } from '../prompts.js';
 import { artworkFile, artworkOf, lookOf } from './artwork.js';
+import { DIRECTIONS } from './directions.js';
+import { usesDsDesigner, writeDesignFile, writeDirectionsFile } from './dsDesigner.js';
 import { detectIconSet, isKnownSet, loadIcons } from './icons.js';
 import { startPictureServer, type PictureServer } from './pictureServer.js';
 import { projectNotes } from './projectNotes.js';
@@ -34,6 +36,8 @@ export interface RoleSpec {
   fix?: boolean;
   /** Findings of the critic that the designer has to correct. */
   critique?: string;
+  /** What ds-designer noticed in the pages, for the critic. */
+  hints?: string[];
   previousReview?: { head: string; file: string };
 }
 
@@ -155,6 +159,11 @@ export async function runAgentSpecs(
     const correcting = spec.fix === true && isResumed(job, spec);
     if (spec.outputHint && !REVISES_OUTPUT.includes(spec.role) && !correcting) fs.rmSync(spec.outputHint, { force: true });
   }
+  if (specs.some((s) => s.role === 'designer') && usesDsDesigner(job) && specs[0].tasks) {
+    const icons = lookOf(jobDir).icons ?? detectIconSet(worktree, job.config.project.root) ?? 'lucide';
+    writeDesignFile(jobDir, specs[0].tasks, icons);
+    if (specs[0].task?.id === DIRECTIONS) writeDirectionsFile(jobDir, specs[0].tasks);
+  }
   const beforeArtifacts = snapshotArtifacts(jobDir);
   const outputHash = (spec: RoleSpec): string => (spec.outputHint && fs.existsSync(spec.outputHint) ? sha256File(spec.outputHint) : '');
   // Only intake runs before the worktree exists. Every other role must have one.
@@ -195,7 +204,9 @@ export async function runAgentSpecs(
     try {
       // The critic looks at pictures of a design, not at code, so it needs the design rules and not those for code.
       const critic = spec.role === 'reviewer-design' && spec.task !== undefined;
-      const skills = prepareRoleSkills(critic ? 'designer' : spec.role, jobDir, { react: spec.role === 'builder' && react, root: packageRoot() }).filter((s) => !critic || s.name === 'frontend-design');
+      // The guide of ds-designer has the same design skills, in versions that fit to it.
+      const guided = spec.role === 'designer' && usesDsDesigner(job);
+      const skills = guided ? [] : prepareRoleSkills(critic ? 'designer' : spec.role, jobDir, { react: spec.role === 'builder' && react, root: packageRoot() }).filter((s) => !critic || s.name === 'frontend-design');
       const artwork = artworkOf(repoRoot, jobDir);
       const look = lookOf(jobDir);
       const projectIcons = detectIconSet(worktree, job.config.project.root);
@@ -234,6 +245,7 @@ export async function runAgentSpecs(
         ...(look.effect ? { effect: look.effect } : {}),
         ...(pictures ? { pictureUrl: pictures.url } : {}),
         ...(spec.critique ? { critique: spec.critique } : {}),
+        ...(spec.hints ? { hints: spec.hints } : {}),
         ...(designTask ? { progress: readProgress(jobDir, designTask) } : {}),
       });
       const resolved = resolveRole(job.config, spec.role);
@@ -270,6 +282,7 @@ export async function runAgentSpecs(
         timeoutMs: agentTimeoutMs(resolved.mode),
         logDir,
         ...(spec.outputHint ? { outputPath: spec.outputHint } : {}),
+        ...(guided ? { picturesLater: true } : {}),
       };
       const result = await runAgent(req);
       outcome.ok = true;
@@ -280,7 +293,7 @@ export async function runAgentSpecs(
         // The step with the summary may not be counted as one of the allowed steps.
         outcome.unfinished = (result.report?.steps ?? 0) >= DESIGN_STEPS - 1 && outputHash(spec) === outputBefore;
         if (result.report) saveProgress(jobDir, designTask, result.report, outcome.unfinished ? 'it reached its step limit.' : 'the agent said it was done.');
-        if (!outcome.unfinished) placePreviews(jobDir, designTask);
+        if (!outcome.unfinished && !guided) placePreviews(jobDir, designTask);
       }
     } catch (err) {
       outcome.ok = false;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentRequest, AgentResult, RunReport } from '../core/types.js';
+import type { AgentRequest, AgentResult, AgentUsage, RunReport } from '../core/types.js';
+import type { ChatSize } from './claudeChat.js';
 import { AgentLimitError, AgentProcessError, AgentTimeoutError } from './types.js';
 import { spawnCommand } from './process.js';
 import { exportedPictures, readRun } from './runReport.js';
@@ -121,26 +122,77 @@ export async function runOpencode(req: AgentRequest): Promise<AgentResult> {
 const ask = (command: string, args: string[], cwd: string) => spawnCommand(command, args, { cwd, timeoutMs: 30_000, shell: process.platform === 'win32' });
 
 /** An answer of the running OpenCode server. */
-async function askServer<T>(command: string, cwd: string, operation: string, params: Record<string, string>): Promise<T[]> {
+async function askServer<T>(command: string, cwd: string, operation: string, params: Record<string, string>, body?: object): Promise<T> {
   const args = Object.entries(params).flatMap(([key, value]) => ['--param', `${key}=${value}`]);
-  const { stdout } = await ask(command, ['api', operation, ...args], cwd);
-  return (JSON.parse(stdout.slice(stdout.indexOf('{'))) as { data: T[] }).data;
+  const { stdout } = await ask(command, ['api', operation, ...args, ...(body ? ['--data', JSON.stringify(body)] : [])], cwd);
+  return (JSON.parse(stdout.slice(stdout.indexOf('{'))) as { data: T }).data;
+}
+
+/** Sends a message to a chat, as if the person had written it. It waits its turn when the chat is busy. */
+export async function messageOpencodeChat(command: string, chatId: string, text: string, cwd: string): Promise<boolean> {
+  try {
+    const { code } = await ask(command, ['api', 'session.prompt', '--param', `sessionID=${chatId}`, '--data', JSON.stringify({ text, delivery: 'queue' })], cwd);
+    return code === 0;
+  } catch {
+    return false; // the person is asked to write in the chat
+  }
+}
+
+interface ModelRef {
+  id: string;
+  providerID: string;
+}
+
+const chatInfo = (command: string, chatId: string, cwd: string) => askServer<{ agent?: string; model?: ModelRef }>(command, cwd, 'session.get', { sessionID: chatId });
+
+/** A new chat in the same project, with the model and the agent of `chatId`, that starts to work on `text`. */
+export async function newOpencodeChat(command: string, chatId: string, title: string, text: string, cwd: string): Promise<boolean> {
+  try {
+    const { agent, model } = await chatInfo(command, chatId, cwd);
+    const { id } = await askServer<{ id: string }>(command, cwd, 'session.create', {}, { title, location: { directory: cwd }, ...(agent ? { agent } : {}), ...(model ? { model } : {}) });
+    return await messageOpencodeChat(command, id, text, cwd);
+  } catch {
+    return false; // the person opens one
+  }
+}
+
+async function opencodeWindow(command: string, chatId: string, cwd: string): Promise<number | undefined> {
+  const { model } = await chatInfo(command, chatId, cwd);
+  const models = await askServer<Array<ModelRef & { limit?: { context?: number } }>>(command, cwd, 'model.list', {});
+  return models.find((m) => m.id === model?.id && m.providerID === model.providerID)?.limit?.context;
 }
 
 /** The tokens that one step sent. */
-export async function opencodeChatSize(command: string, chatId: string, cwd: string): Promise<{ start: number; now: number } | undefined> {
+export async function opencodeChatSize(command: string, chatId: string, cwd: string): Promise<ChatSize | undefined> {
   type Message = { tokens?: { input?: number; cache?: { read?: number; write?: number } } };
   const step = async (order: 'asc' | 'desc'): Promise<number | undefined> => {
-    const messages = await askServer<Message>(command, cwd, 'session.message.list', { sessionID: chatId, type: 'assistant', limit: '20', order });
+    const messages = await askServer<Message[]>(command, cwd, 'session.message.list', { sessionID: chatId, type: 'assistant', limit: '20', order });
     return messages.map((m) => (m.tokens?.input ?? 0) + (m.tokens?.cache?.read ?? 0) + (m.tokens?.cache?.write ?? 0)).find((tokens) => tokens > 0);
   };
-  const [start, now] = await Promise.all([step('asc'), step('desc')]);
-  return now === undefined ? undefined : { start: start ?? 0, now };
+  const [start, now, window] = await Promise.all([step('asc'), step('desc'), opencodeWindow(command, chatId, cwd).catch(() => undefined)]);
+  return now === undefined ? undefined : { start: start ?? 0, now, ...(window ? { window } : {}) };
+}
+
+/** What the helpers of `leadId`, or without it the chats, used that started with the order to read `instructionFile`. undefined = no such chat was found. */
+export async function opencodeChatUsage(req: AgentRequest, instructionFile: string, since: number, leadId?: string): Promise<AgentUsage | undefined> {
+  type Session = { id: string; cost?: number; tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } }; time: { updated: number } };
+  const sessions = await askServer<Session[]>(req.command, req.cwd, 'session.list', leadId ? { parentID: leadId } : { limit: '20' });
+  let usage: AgentUsage | undefined;
+  for (const { id, tokens, cost } of sessions.filter((s) => s.time.updated >= since && s.tokens)) {
+    const { stdout } = await ask(req.command, ['session', 'export', id], req.cwd);
+    const { messages } = JSON.parse(stdout.slice(stdout.indexOf('{'))) as { messages: Array<{ type?: string }> };
+    // Other chats can name the file too, for example the one in which ds-factory was started.
+    const order = messages.slice(0, messages.findIndex((m) => m.type === 'assistant'));
+    if (!JSON.stringify(order).includes(path.basename(instructionFile))) continue;
+    const sum = [tokens?.input, tokens?.output, tokens?.reasoning, tokens?.cache?.read, tokens?.cache?.write].reduce<number>((a, n) => a + (n ?? 0), 0);
+    usage = { tokens: (usage?.tokens ?? 0) + sum, costUsd: (usage?.costUsd ?? 0) + (cost ?? 0) };
+  }
+  return usage;
 }
 
 /** Pictures from the helpers of the chat that leads the job. */
 async function picturesFromHelpers(req: AgentRequest, since: number, leadId: string): Promise<RunReport | undefined> {
-  const helpers = await askServer<{ id: string; time: { updated: number } }>(req.command, req.cwd, 'session.list', { parentID: leadId });
+  const helpers = await askServer<Array<{ id: string; time: { updated: number } }>>(req.command, req.cwd, 'session.list', { parentID: leadId });
   const pictures = [];
   for (const helper of helpers.filter((h) => h.time.updated >= since).sort((a, b) => a.time.updated - b.time.updated)) {
     const { stdout } = await ask(req.command, ['session', 'export', helper.id], req.cwd);

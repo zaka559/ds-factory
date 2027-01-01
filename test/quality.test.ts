@@ -1,11 +1,13 @@
 // What keeps a design from looking generated: real pictures and icons, a choice of directions, a critic, notes about the references, and at most one effect.
 import test from 'node:test';
+import { folderOfBrief, jobReferences } from '../src/core/references.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { agent, brief, drive, NOTES, PNG, TASK, withRepo, write } from './agent.js';
 import { createTestEnv } from './helpers.js';
 import { addArtwork, approveJob, redesignJob, requestChanges, retryJob } from '../src/commands/actions.js';
+import { createBriefJob } from '../src/commands/brief.js';
 import { artworkOf, saveArtwork } from '../src/core/artwork.js';
 import { loadConfig } from '../src/core/config.js';
 import { missingReferenceNotes, parseArtwork, parseDirections, parseEffect, parseIcons } from '../src/core/contracts.js';
@@ -443,5 +445,32 @@ test('command line and dashboard: add a picture and pick a direction', async () 
     } finally {
       await h.close();
     }
+  });
+});
+
+test('references: a folder with a brief is only for the jobs of that brief', async () => {
+  const files = ['brand/logo.png', 'inspiration/a.jpg', 'landing/brief.md', 'landing/hero.jpg', 'landing/old/b.png', 'pricing/brief.md', 'pricing/table.png', 'notes.md'];
+  const shared = ['brand/logo.png', 'inspiration/a.jpg', 'notes.md'];
+  assert.deepEqual(jobReferences(files), shared);
+  assert.deepEqual(jobReferences(files, 'landing'), ['brand/logo.png', 'inspiration/a.jpg', 'landing/hero.jpg', 'landing/old/b.png', 'notes.md']);
+  await withRepo(async (repo) => {
+    const refs = path.join(repo, 'docs', 'references');
+    const at = (rel: string): string => path.join(refs, rel);
+    for (const name of ['landing', 'pricing']) {
+      write(at(`${name}/brief.md`), `# A ${name} page\n`);
+      write(at(`${name}/${name}.png`), PNG);
+    }
+    write(at('other/text.md'), '# x\n');
+    write(path.join(repo, 'brief.md'), '# x\n');
+    assert.equal(folderOfBrief(repo, path.join(repo, 'brief.md')), undefined);
+    assert.throws(() => folderOfBrief(repo, at('other/text.md')), /Name the brief "brief\.md"/);
+
+    const { id, references } = createBriefJob(repo, path.join('docs', 'references', 'landing', 'brief.md'));
+    assert.equal(references, 'landing');
+    const calls: AgentRequest[] = [];
+    await drive(repo, id, agent({}, calls));
+    const planner = calls.find((c) => c.role === 'planner')!.prompt;
+    assert.match(planner, /landing\/landing\.png/);
+    assert.doesNotMatch(planner, /pricing\.png/);
   });
 });

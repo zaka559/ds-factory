@@ -11,7 +11,7 @@ import {
   mergeBaseInto,
   mergeBaseRemote,
   removeWorktree,
-  worktreeClean,
+  trackedClean,
 } from '../core/git.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
 import { githubProblems, runGh } from '../sources/github.js';
@@ -104,10 +104,10 @@ function localMergeBlocker(repoRoot: string, job: Job): DeliveryResult | undefin
       'delivering',
     );
   }
-  if (!worktreeClean(repoRoot) || fs.existsSync(path.join(repoRoot, '.git', 'MERGE_HEAD'))) {
+  if (!trackedClean(repoRoot) || fs.existsSync(path.join(repoRoot, '.git', 'MERGE_HEAD'))) {
     return fail(
       'local-merge-blocked',
-      'Local merge needs a clean main checkout with no pending changes. Commit/stash your changes and run "ds-factory retry <job>".',
+      `Local merge needs a clean main checkout: files that git tracks have changes that are not committed. Commit or stash them and run "ds-factory retry ${job.id}". New files that git does not know yet are no problem.`,
       'delivering',
     );
   }
@@ -155,6 +155,13 @@ export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps 
       }
       localMerge(repoRoot, job.gatedSha!, `Merge ds-factory job ${job.id}: ${job.title}`);
     } catch (err) {
+      if (/untracked working tree files would be overwritten/.test((err as Error).message)) {
+        return fail(
+          'local-merge-blocked',
+          `The job adds files that are in your project folder already, but that git does not know. Nothing was overwritten. Move them away or commit them, then run "ds-factory retry ${job.id}". ${(err as Error).message}`,
+          'delivering',
+        );
+      }
       return fail(
         'local-merge-conflict',
         `${(err as Error).message}. Resolve in the main checkout, then run "ds-factory feedback ${job.id} -m \\"...\\"" to rebuild or "ds-factory retry ${job.id}" to retry delivery.`,
@@ -196,7 +203,7 @@ export async function deliverJob(repoRoot: string, job: Job, deps: DeliveryDeps 
   removeWorktree(repoRoot, job.worktree, job.branch);
   // After merge, origin/base contains the change; fast-forward local base if possible (best effort).
   git(repoRoot, ['fetch', 'origin', job.baseBranch], { allowFail: true });
-  if (currentBranch(repoRoot) === job.baseBranch && worktreeClean(repoRoot)) {
+  if (currentBranch(repoRoot) === job.baseBranch && trackedClean(repoRoot)) {
     git(repoRoot, ['merge', '--ff-only', `origin/${job.baseBranch}`], { allowFail: true });
   }
   return { ok: true };

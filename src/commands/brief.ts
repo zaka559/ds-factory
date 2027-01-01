@@ -4,6 +4,7 @@ import { CONFIG_REL, loadConfig } from '../core/config.js';
 import { createJob, jobDir, nextJobId, worktreePath } from '../core/jobs.js';
 import { gitOut, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { writeFileAtomic } from '../core/fs.js';
+import { folderOfBrief } from '../core/references.js';
 import { githubProblems, resolveDeliveryMode } from '../sources/github.js';
 import type { Job, JobType } from '../core/types.js';
 
@@ -28,6 +29,7 @@ export function createBriefJob(cwd: string, file: string, title?: string, type?:
   }
   const content = fs.readFileSync(absFile, 'utf8');
   if (!content.trim()) throw new Error(`Brief file is empty: ${file}`);
+  const references = folderOfBrief(repoRoot, absFile);
   const deliveryMode = resolveDeliveryMode(repoRoot, config);
   if (deliveryMode === 'github') {
     const problems = githubProblems(repoRoot);
@@ -50,6 +52,7 @@ export function createBriefJob(cwd: string, file: string, title?: string, type?:
     config,
     deliveryMode,
     ...(type ? { type } : {}),
+    ...(references ? { references } : {}),
   });
   writeFileAtomic(path.join(jobDir(repoRoot, job.id), 'brief.md'), content);
   return job;

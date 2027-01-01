@@ -38,17 +38,19 @@ This folder is user-managed and read-only for agents.
 Suggested structure:
 - brand/        (logo, brand guide, colors, typography)
 - inspiration/  (screenshots, competitor refs, UI examples)
-- exports/      (Figma/Pen exports, PDFs)
+- exports/      (exports from design tools, PDFs)
 - notes.md      (links and notes)
 
 Rules:
 - Put logo/brand assets and design references here before running jobs.
+- Every job reads these folders. For pictures of one job only, make a folder with a brief.md and its pictures,
+  for example landing-page/, and run: npx ds-factory brief docs/references/landing-page/brief.md
 - The planner/designer read these files as inspiration and record what they used.
 - ds-factory hashes this folder before/after every agent run. If it changes during a run, the job stops in \`needs-human\`.
 - Do not put secrets or credentials here.
 `;
 
-export const BRIEFS_README = `# Briefs
+const BRIEFS_README = `# Briefs
 
 Put human-written job briefs here (Markdown).
 
@@ -59,21 +61,22 @@ Create a job with:
 \`npx ds-factory brief docs/briefs/landing-page.md\`
 `;
 
-export const DESIGNS_README = `# Designs
+const DESIGNS_README = `# Designs
 
-Human-facing design exports/links (optional).
+After a delivery, ds-factory copies the approved pages of ds-designer to docs/designs/<job-id>/, and later jobs go on with that look. Commit them to keep them with the project. Your own exports and links can be here too.
 
 Runtime/approval design artifacts live in:
 - .ds-factory/jobs/<job-id>/design/T*/notes.md
 - .ds-factory/jobs/<job-id>/design/T*/previews/
-- .ds-factory/jobs/<job-id>/design/T*/ (source files such as .pen)
+- .ds-factory/jobs/<job-id>/design/T*/ (the design itself: HTML pages of ds-designer, or .pen files)
 
 Recommended:
-- Figma: keep editable in Figma, put link in notes.md, export previews.
+- ds-designer (default): the pages in the job folder are the design. Open them live from the dashboard.
+- Penpot: keep the design there, with its link in notes.md.
 - Pen.dev/.pen: keep editable .pen in the job design task folder; optionally copy exports here.
 `;
 
-export const AGENTS_TEMPLATE = `# AGENTS.md
+const AGENTS_TEMPLATE = `# AGENTS.md
 
 ## Communication
 - Short, direct answers. No filler, no long recaps.
@@ -93,7 +96,7 @@ export const AGENTS_TEMPLATE = `# AGENTS.md
 - Keep diffs small and in scope.
 `;
 
-export const CLAUDE_TEMPLATE = `Read AGENTS.md and docs/rules.md before working.
+const CLAUDE_TEMPLATE = `Read AGENTS.md and docs/rules.md before working.
 `;
 
 export function newProjectPreset(): ProjectSection {
@@ -251,7 +254,7 @@ export function initProject(cwd: string, opts: InitOptions = {}): InitResult {
   }
   const refsNotes = path.join(refsDir, 'notes.md');
   if (!fs.existsSync(refsNotes)) {
-    writeFileAtomic(refsNotes, '# Reference notes\n\n- Add links to Figma/Pen files, brand guidelines, or inspiration here.\n');
+    writeFileAtomic(refsNotes, '# Reference notes\n\n- Add links to design files, brand guidelines, or inspiration here.\n');
   }
 
   const briefsDir = path.join(repoRoot, BRIEFS_REL);

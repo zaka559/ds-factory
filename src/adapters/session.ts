@@ -3,11 +3,11 @@ import path from 'node:path';
 import { ensureDir } from '../core/fs.js';
 import { validateTaskOutput } from '../core/contracts.js';
 import { openChatWindow } from './chatWindow.js';
-import { picturesFromChat } from './opencode.js';
-import { claudePictures } from './claudeChat.js';
+import { messageOpencodeChat, opencodeChatUsage, picturesFromChat } from './opencode.js';
+import { claudeChatTokens, claudePictures } from './claudeChat.js';
 import { changedAt, closeOpenRole, leadChat, leadMessage, readOpenRole, writeOpenRole } from '../core/openRoles.js';
 import { AgentTimeoutError } from './types.js';
-import type { AgentRequest, AgentResult, LeadRequest, RunReport } from '../core/types.js';
+import type { AgentRequest, AgentResult, AgentUsage, LeadRequest, RunReport } from '../core/types.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -74,14 +74,21 @@ async function callChat(req: AgentRequest, lead: LeadRequest, instructionFile: s
   if (process.env.DS_FACTORY_LED || told.has(req.logDir)) return;
   told.add(req.logDir);
   const line = leadMessage(lead.jobId);
-  const known = leadChat(req.logDir) !== undefined;
+  const chat = leadChat(req.logDir);
+  const known = chat !== undefined;
+  if (chat?.opencode && chat.id && (await messageOpencodeChat(chat.opencode, chat.id, `Job ${lead.jobId} goes on. ${line}`, lead.cwd))) {
+    const role = readOpenRole(req.logDir, req.role);
+    if (role?.handedOut === 0) writeOpenRole(req.logDir, { ...role, called: true });
+    console.log('[ds-factory] The chat that leads this job got a message and goes on. Leave this running.');
+    return;
+  }
   const opened = !known && req.openChat === true && (await openWindow({ ...req, cwd: lead.cwd, extraArgs: lead.extraArgs, firstMessage: line }, instructionFile));
   console.log([
     '',
     opened
       ? '[ds-factory] Opened a chat window that leads this job.'
       : known
-        ? `[ds-factory] Write "go on" in the chat that leads this job. If it is closed, open a new one and paste: ${line}`
+        ? `[ds-factory] The chat that leads this job goes on when it is waiting. If it does not, write "go on" there. If it is closed, open a new one and paste: ${line}`
         : `[ds-factory] Open a new chat in this project and paste: ${line}`,
     '[ds-factory] Each role works as a helper of that chat, with its model. Leave this running.',
   ].join('\n'));
@@ -157,6 +164,19 @@ async function exportedInChat(req: AgentRequest, instructionFile: string, since:
   }
 }
 
+/** What the role used. Its last answer comes after the file is saved, so that one is missing. */
+async function usedInChat(req: AgentRequest, instructionFile: string, since: number, leadId?: string): Promise<AgentUsage | undefined> {
+  try {
+    if (req.harness.toLowerCase().includes('claude')) {
+      const tokens = claudeChatTokens(instructionFile, since, req.lead !== undefined);
+      return tokens === undefined ? undefined : { tokens };
+    }
+    return req.lead && !leadId ? undefined : await opencodeChatUsage(req, instructionFile, since, leadId);
+  } catch {
+    return undefined; // only a number for the person, so the work goes on without it
+  }
+}
+
 async function waitForFile(req: AgentRequest, instructionFile: string, promptFile: string, started: number, beforeMtime: number, beforeText: string, out?: string): Promise<AgentResult> {
   const { lead } = req;
   const openRole = () => (lead ? readOpenRole(req.logDir, req.role) : undefined);
@@ -183,17 +203,18 @@ async function waitForFile(req: AgentRequest, instructionFile: string, promptFil
       } else if (settledAt === 0) {
         settledAt = Date.now();
       }
-      const noPreviews = req.role === 'designer' && !validateTaskOutput(path.dirname(out)).ok;
+      const noPreviews = req.role === 'designer' && !req.picturesLater && !validateTaskOutput(path.dirname(out)).ok;
       // Once in any case: after a revision the previews of the last round are still there.
       const ask = askedAt === 0 || (noPreviews && Date.now() - askedAt > CHAT_POLL_MS);
-      if (changed && settledAt > 0 && ask && req.role === 'designer') {
+      if (changed && settledAt > 0 && ask && req.role === 'designer' && !req.picturesLater) {
         askedAt = Date.now();
         report = await exportedInChat(req, instructionFile, started, openRole()?.chat);
       }
       const waitForPreviews = noPreviews && !report?.pictures.length && Date.now() - settledAt < PREVIEW_GRACE_MS;
       if (changed && text.trim().length > 0 && settledAt > 0 && !waitForPreviews) {
         fs.writeFileSync(path.join(req.logDir, `session-${req.role}-${Date.now()}.log`), `completed\nprompt=${promptFile}\noutput=${out}\n`, 'utf8');
-        return { text, sessionId: req.sessionId, ...(report ? { report } : {}) };
+        const usage = await usedInChat(req, instructionFile, started, openRole()?.chat);
+        return { text, sessionId: req.sessionId, ...(usage ? { usage } : {}), ...(report ? { report } : {}) };
       }
     }
     await sleep(1000);

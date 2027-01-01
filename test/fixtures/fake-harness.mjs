@@ -84,9 +84,6 @@ function failNow() {
 if (control.touchReferences === role) {
   if (referencesDir) fs.writeFileSync(path.join(referencesDir, 'tampered-by-agent.txt'), 'tampered\n');
 }
-if (control.touchWorktree === role) {
-  fs.writeFileSync(path.join(process.cwd(), 'stray-agent-file.txt'), 'stray\n');
-}
 if (control.extraFile && (control.extraFile === role || control.extraFile[role])) {
   const rel = typeof control.extraFile === 'object' ? control.extraFile[role] : `${role}-extra.md`;
   fs.writeFileSync(path.join(jobDir, rel), 'out of scope\n');

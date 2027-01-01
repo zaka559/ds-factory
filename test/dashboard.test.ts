@@ -436,7 +436,7 @@ test('dashboard labels: come from what intake decided', async (t) => {
 
 test('dashboard activity: agents and the person in one list, newest first', async (t) => {
   await onPage(t, async ({ repo, ids: [a], url, page }) => {
-    saveJob(repo, { ...loadJob(repo, a), metrics: [{ role: 'planner', stage: 'plan', startedAt: new Date(Date.now() - 600_000).toISOString(), seconds: 120, costUsd: 0.034 }] });
+    saveJob(repo, { ...loadJob(repo, a), metrics: [{ role: 'planner', stage: 'plan', startedAt: new Date(Date.now() - 600_000).toISOString(), seconds: 120, tokens: 192_267, costUsd: 0.034 }] });
     await requestChanges(repo, a, 'Shorter <b>headline</b>');
     await page.goto(url);
     await page.click(`[data-job="${a}"] .name`);
@@ -444,7 +444,7 @@ test('dashboard activity: agents and the person in one list, newest first', asyn
     const entries = await page.locator('.feed li').allInnerTexts();
     assert.equal(entries.length, 2);
     assert.match(entries[0], /You\s*about design 1, just now\s*Shorter <b>headline<\/b>/);
-    assert.match(entries[1], /Planner\s*8.min.ago\s*Wrote the plan \(2 min, \$0\.03\)/);
+    assert.match(entries[1], /Planner\s*8.min.ago\s*Wrote the plan \(2 min, 192k tokens, \$0\.03\)/);
     assert.doesNotMatch(entries[0], /Summary|Human requested/);
   });
 });
@@ -505,6 +505,39 @@ test('dashboard run: starts one job at a time, needs the token, and shows why a 
   }
 });
 
+test('dashboard tokens: what each agent used, and runs that reported nothing', async (t) => {
+  await onPage(t, async ({ repo, ids: [a, b], url, page }) => {
+    const run = (role: string, tokens?: number) => ({ role, stage: 'design', startedAt: new Date().toISOString(), seconds: 120, ...(tokens ? { tokens } : {}) });
+    const metrics = [run('intake', 36_983), run('planner'), run('planner', 192_267), run('designer', 7_269_839), run('designer', 1_149_556), run('approver')];
+    saveJob(repo, { ...loadJob(repo, a), metrics } as ReturnType<typeof loadJob>);
+    await page.goto(url);
+    await page.click(`[data-job="${a}"] .name`);
+    const rows = (await page.locator('.use tbody tr').allInnerTexts()).map((r) => r.replace(/\s+/g, ' ').trim());
+    assert.deepEqual(rows, ['Intake 1 37k under 1%', 'Planner 2 192k 2%', 'Designer 2 8.4M 97%', 'Approver 1 unknown']);
+    assert.match(await page.locator('.use + .hint').innerText(), /2 runs reported no tokens/);
+    assert.match(await page.locator('.fields').innerText(), /12 min, 8\.6M tokens/);
+    await page.goto(url);
+    await page.click(`[data-job="${b}"] .name`);
+    await page.waitForSelector('.more-info');
+    assert.equal(await page.locator('.use').count(), 0, 'nothing to show yet');
+  });
+});
+
+test('dashboard run: without a stand-in, it starts a process with its own log', async () => {
+  await withDashboard(async ({ repo, ids: [a], url }) => {
+    saveJob(repo, { ...loadJob(repo, a), stage: 'plan' });
+    const token = new URL(url).searchParams.get('token') ?? '';
+    assert.ok(token.length >= 32, 'the token of its own is long');
+    const res = await fetch(new URL(`/api/jobs/${a}/run`, url), { method: 'POST', headers: { 'x-ds-factory-token': token }, body: '{}' });
+    assert.equal(res.status, 200, await res.text());
+    // The tests run from src/, where no cli.js is. So the process ends with an error, and the dashboard shows it.
+    const problem = async (): Promise<string | undefined> => ((await (await fetch(new URL('/api/jobs', url))).json()) as { jobs: Array<{ id: string; runProblem?: string }> }).jobs.find((j) => j.id === a)?.runProblem;
+    for (let i = 0; i < 100 && !(await problem()); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(await problem());
+    assert.match(fs.readdirSync(path.join(jobDir(repo, a), 'logs')).join(), /run-\d+\.log/);
+  });
+});
+
 test('dashboard page: the panel shows the short job number, and the copied command works with it', async (t) => {
   const browser = await openBrowser();
   if (!browser) return t.skip('no browser installed');
@@ -523,13 +556,13 @@ test('dashboard page: the panel shows the short job number, and the copied comma
       const number = a.split('-')[0];
       const short = await open();
       assert.match(short.header, new RegExp(`Job\\s+${number}(\\s|$)`));
-      assert.ok(short.commands.some((c) => c.startsWith(`npx ds-factory reject ${number} -m `)), short.commands.join('\n'));
+      assert.ok(short.commands.some((c) => c.startsWith(`npx ds-factory redesign ${number} -m `)), short.commands.join('\n'));
       assert.equal(resolveJob(repo, number).id, a);
 
       // Two jobs with the same number: only the full id is safe.
       fs.renameSync(jobDir(repo, b), jobDir(repo, `${number}-other`));
       saveJob(repo, { ...loadJob(repo, `${number}-other`), id: `${number}-other` });
-      assert.ok((await open()).commands.some((c) => c.startsWith(`npx ds-factory reject ${a} -m `)));
+      assert.ok((await open()).commands.some((c) => c.startsWith(`npx ds-factory redesign ${a} -m `)));
     }, browser);
   } finally {
     await browser.close();

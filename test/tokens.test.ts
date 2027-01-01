@@ -66,7 +66,7 @@ test('retry: a file with the wrong format is corrected in the same session with 
     await toSpec(repo, id);
     const calls: AgentRequest[] = [];
     const run = agent({
-      'spec-writer': (req, normal) => {
+      'spec-writer': (req) => {
         if (ofRole(calls, 'spec-writer').length === 1) return write(req.outputPath!, 'no summary\n');
         assert.equal(fs.readFileSync(req.outputPath!, 'utf8'), 'no summary\n', 'the file is still there to correct');
         const hash = ofRole(calls, 'spec-writer')[0].prompt.match(/Design hash: [0-9a-f]{64}/)![0];

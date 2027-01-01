@@ -236,7 +236,7 @@ export async function runGate(args: { repoRoot: string; job: Job; jobDir: string
   } else if (reasons.length > 0) {
     evidenceBrowser.skippedReason = 'commands failed or structural checks failed';
   } else if (!project.dev) {
-    evidenceBrowser.skippedReason = 'project.dev is not configured';
+    evidenceBrowser.skippedReason = project.dev === false ? 'project.dev is false' : 'project.dev is not configured';
   } else {
     let routes: string[] = [];
     try {

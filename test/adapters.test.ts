@@ -29,10 +29,10 @@ test('adapter parsers: OpenCode JSON events and Claude JSON result', () => {
   assert.equal(single.sessionId, 's2');
   assert.throws(() => parseOpencodeOutput('{"type":"error","error":"boom"}'), AgentProcessError);
 
-  const cl = parseClaudeOutput('{"type":"result","result":"done","session_id":"claude-1","total_cost_usd":0.02,"usage":{"input_tokens":10,"output_tokens":20}}');
+  const cl = parseClaudeOutput('{"type":"result","result":"done","session_id":"claude-1","total_cost_usd":0.02,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":900,"cache_creation_input_tokens":70}}');
   assert.equal(cl.text, 'done');
   assert.equal(cl.sessionId, 'claude-1');
-  assert.equal(cl.usage?.tokens, 30);
+  assert.equal(cl.usage?.tokens, 1000, 'with the part from the cache, as for OpenCode');
   assert.equal(cl.usage?.costUsd, 0.02);
   assert.throws(() => parseClaudeOutput('{"is_error":true,"result":"bad"}'), AgentProcessError);
   assert.equal(parseClaudeOutput('plain text').text, 'plain text');

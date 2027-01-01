@@ -215,6 +215,13 @@ export const PAGE = String.raw`<!doctype html>
   th, td { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
   th { color: var(--ink-soft); font-weight: 500; }
   pre { margin: 10px 0 0; padding: 14px; border-radius: 8px; background: var(--field); font: 13px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .use { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .use th, .use td { padding: 7px 0; border-bottom: 1px solid var(--line); text-align: right; font-weight: 400; }
+  .use th:first-child { text-align: left; }
+  .use thead th { color: var(--ink-soft); font-size: 13px; }
+  .use tbody th { color: var(--ink); }
+  .use tbody th .agent { margin-right: 10px; vertical-align: middle; }
+  .use + .hint { margin-top: 10px; }
   .feed { margin: 0; padding: 0; list-style: none; }
   .feed li { position: relative; display: flex; gap: 12px; padding-bottom: 18px; }
   .feed li:not(:last-child)::before { content: ""; position: absolute; left: 11.5px; top: 28px; bottom: 4px; width: 1px; background: var(--line); }
@@ -283,9 +290,9 @@ const TOKEN = new URLSearchParams(location.search).get('token') || '';
 const STAGES = { intake: 'Reading the brief', plan: 'Planning', design: 'Designing', spec: 'Writing the spec', build: 'Building', gate: 'Running checks', review: 'In review', approve: 'Final approval', delivering: 'Delivering' };
 /** The columns of the board. A stopped job stays in the column where it stopped. */
 const COLUMNS = ['Plan', 'Design', 'Build', 'Done'];
-const COLUMN_OF = { intake: 'Plan', 'needs-info': 'Plan', plan: 'Plan', 'plan-review': 'Plan', design: 'Design', 'direction-review': 'Design', 'design-review': 'Design', done: 'Done', rejected: 'Done' };
+const COLUMN_OF = { intake: 'Plan', 'needs-info': 'Plan', plan: 'Plan', 'plan-review': 'Plan', design: 'Design', 'direction-review': 'Design', 'design-review': 'Design', 'final-review': 'Build', done: 'Done', rejected: 'Done' };
 /** Who does each stage, and what they are called. */
-const AGENT_OF = { intake: 'intake', 'needs-info': 'intake', plan: 'planner', 'plan-review': 'planner', design: 'designer', 'direction-review': 'designer', 'design-review': 'designer', spec: 'spec-writer', build: 'builder', gate: 'builder', review: 'reviewer-code', approve: 'approver', delivering: 'approver', done: 'approver' };
+const AGENT_OF = { intake: 'intake', 'needs-info': 'intake', plan: 'planner', 'plan-review': 'planner', design: 'designer', 'direction-review': 'designer', 'design-review': 'designer', spec: 'spec-writer', build: 'builder', gate: 'builder', review: 'reviewer-code', approve: 'approver', 'final-review': 'builder', delivering: 'approver', done: 'approver' };
 const EYE = '<path d="M1.8 8S4 3.9 8 3.9 14.2 8 14.2 8 12 12.1 8 12.1 1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.7"/>';
 const AGENTS = {
   intake: ['Intake', 'in', 'Read the brief', '<path d="M2.4 9h3.2l1 1.9h2.8l1-1.9h3.2M2.4 9v3.6h11.2V9l-2-5.4H4.4z"/>'],
@@ -297,7 +304,7 @@ const AGENTS = {
   approver: ['Approver', 'ap', 'Made the final decision', '<path d="M8 2.2 3.2 4v3.8c0 3 2 5 4.8 6 2.8-1 4.8-3 4.8-6V4zM6 7.9l1.5 1.5 2.7-2.9"/>'],
 };
 /** Jobs that wait for the person, in the order in which they are listed. */
-const YOURS = ['design-review', 'direction-review', 'plan-review', 'needs-info', 'needs-human'];
+const YOURS = ['final-review', 'design-review', 'direction-review', 'plan-review', 'needs-info', 'needs-human'];
 /** What the start of an error means for the person. */
 const VIOLATIONS = {
   'worktree-modified': 'An agent that is not the builder wrote code. It was removed and saved.',
@@ -307,9 +314,14 @@ const VIOLATIONS = {
 const REASONS = {
   'agent-error': 'The agent failed or stopped before it finished.',
   'agent-violation': 'The agent changed files it is not allowed to change.',
+  'browser-unavailable': 'ds-factory has no browser to take pictures with.',
+  'no-start-command': 'ds-factory does not know how to start this app.',
+  stopped: 'You stopped this job. What the agents saved is still there.',
   'approval-invalid': 'The approved plan or design changed after you approved it.',
   'approver-escalated': 'The approver agent wants your decision.',
+  'ds-designer': 'ds-designer could not work, so the design cannot be checked.',
   'max-rounds': 'The work did not pass its checks in the allowed number of rounds.',
+  'page-problems': 'The pages still have mistakes after two corrections.',
   'plan-invalid': 'The plan is not valid.',
   'token-limit': 'This design task reached its token limit.',
   'usage-limit': 'The usage limit of your AI provider is reached. Wait or switch to another plan, then try again.',
@@ -327,6 +339,7 @@ const count = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 const icon = (d, css) => '<svg class="i ' + (css || '') + '" viewBox="0 0 16 16" aria-hidden="true">' + d + '</svg>';
 const ICONS = {
   check: '<path d="m3.4 8.6 3 3 6.2-7"/>',
+  open: '<path d="M9.5 2.8h3.7v3.7M13 3 7.6 8.4M11.6 9.6v2.6a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1V5.4a1 1 0 0 1 1-1h2.6"/>',
   picture: '<rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><path d="m2.6 11.4 3.2-3.2 2.4 2.4 1.8-1.8 3.4 3.2M10.6 6h.01"/>',
   play: '<path d="M5 3.5v9l7-4.5z"/>',
   close: '<path d="m4 4 8 8M12 4l-8 8"/>',
@@ -339,6 +352,7 @@ const ICONS = {
 let jobs = [], running = false, runningJob = null, allDone = false, view = localStorage.getItem('ds-factory-view');
 if (!['board', 'list', 'finished'].includes(view)) view = 'board';
 let picked = 'A'; // the direction that is shown large
+let dropping = false; // the text box asks why the job is dropped
 let selected = null, detail = null, detailKey = '', activeFile = null, writing = false;
 const drafts = new Map(); // text that was typed but not sent, per job
 
@@ -384,7 +398,7 @@ const agent = (role) => { const a = AGENTS[role]; return a ? '<span class="agent
 const YOU = '<span class="agent" style="--who:var(--agent-you)" aria-hidden="true">' + icon('<circle cx="8" cy="5.4" r="2.4"/><path d="M3.4 13c.5-2.6 2.3-3.9 4.6-3.9s4.1 1.3 4.6 3.9"/>') + '</span>';
 /** Who worked on it last, or who has it now. */
 const nowOf = (job) => job.checking ? 'reviewer-design' : AGENT_OF[stageOf(job)] || 'builder';
-const roleOf = (job) => /^(direction|design)-review$/.test(job.stage) ? 'designer' : (isYours(job) || isFinished(job)) && job.lastRole || nowOf(job);
+const roleOf = (job) => job.stage === 'final-review' ? 'builder' : /^(direction|design)-review$/.test(job.stage) ? 'designer' : (isYours(job) || isFinished(job)) && job.lastRole || nowOf(job);
 const workingOn = (job) => job.checking ? 'Checking the design' : STAGES[job.stage];
 
 /** Says what is really happening: a job in the stage "plan" is only being planned while a run works on it. */
@@ -393,6 +407,7 @@ function status(job) {
   if (job.stage === 'plan-review') return ['Review plan', 'amber'];
   if (job.stage === 'direction-review') return ['Pick a direction', 'amber'];
   if (job.stage === 'design-review') return ['Review design', 'amber'];
+  if (job.stage === 'final-review') return ['Final look', 'amber'];
   if (job.stage === 'needs-info') return ['Question', 'amber'];
   if (job.stage === 'done') return ['Delivered', 'green'];
   if (job.stage === 'rejected') return ['Rejected', 'grey'];
@@ -445,6 +460,9 @@ const ago = (iso) => since(iso) === 'now' ? 'just now' : since(iso) + '\u00a0ago
 const when = (job) => isRunning(job) || isReady(job) ? 'for ' + (since(job.updatedAt) === 'now' ? 'a moment' : since(job.updatedAt)) : ago(job.updatedAt);
 const minutes = (seconds) => seconds < 60 ? 'under 1 min' : Math.round(seconds / 60) + ' min';
 const money = (usd) => usd > 0 ? '$' + usd.toFixed(2) : '';
+const short = (n) => n >= 999500 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'k' : String(n);
+const tokens = (n) => n > 0 ? short(n) + ' tokens' : '';
+const used = (m) => [minutes(m.seconds), tokens(m.tokens), money(m.costUsd)].filter(Boolean).join(', ');
 
 // --- Board and list ----------------------------------------------------------
 
@@ -536,7 +554,7 @@ async function poll() {
 // --- One job, in a panel over the jobs ----------------------------------------
 
 async function openJob(id) {
-  if (id !== selected) { detail = null; detailKey = ''; activeFile = null; picked = 'A'; writing = drafts.has(id); $('sheet').innerHTML = ''; }
+  if (id !== selected) { detail = null; detailKey = ''; activeFile = null; dropping = false; picked = 'A'; writing = drafts.has(id); $('sheet').innerHTML = ''; }
   selected = id;
   if (!$('sheet').open) $('sheet').showModal();
   if (location.hash.slice(1) !== encodeURIComponent(id)) location.hash = encodeURIComponent(id); // so that Back closes the job
@@ -565,6 +583,7 @@ async function loadDetail() {
   const moved = detail && stepOf(data.job) !== stepOf(detail.job);
   if (key === detailKey || (writing && detail && !moved)) return;
   detail = data; detailKey = key;
+  if (moved) dropping = false;
   if (!data.files.includes(activeFile)) activeFile = null;
   await renderSheet();
   if (moved && $('message')) $('problem').textContent = 'This job moved on. Check that your answer still fits, then send it again.';
@@ -575,7 +594,10 @@ const fold = (heading, body) => '<details class="fold"><summary>' + heading + '<
 const isPhone = (shot) => /mobile|phone|small/i.test(shot.rel.split('/').pop());
 const shotName = (shot) => shot.rel.split('/').pop().replace(/\.\w+$/, '').replace(/^\d+-/, '').replace(/^./, (c) => c.toUpperCase());
 const figure = (shot, caption) => '<figure><a href="' + esc(shot.url) + '" target="_blank" rel="noopener" title="Open in a new tab"><img src="' + esc(shot.url) + '" alt="' + esc(shot.label) + '"></a><figcaption>' + esc(caption) + '</figcaption></figure>';
-const currentShots = (job) => job.stage === 'direction-review' ? detail.previews.filter((p) => p.task === 'directions') : job.stage === 'design-review' ? detail.previews.filter((p) => p.task === 'T' + (job.taskIndex + 1)).sort((a, b) => isPhone(a) - isPhone(b)) : [];
+const currentShots = (job) => job.stage === 'direction-review' ? detail.previews.filter((p) => p.task === 'directions') : job.stage === 'design-review' ? detail.previews.filter((p) => p.task === 'T' + (job.taskIndex + 1)).sort((a, b) => isPhone(a) - isPhone(b)) : job.stage === 'final-review' ? detail.previews.filter((p) => p.task === 'round-' + job.round) : [];
+/** Two whole pages side by side, or all parts of long ones. */
+const screens = (shots) => '<div class="screens' + (shots.length === 2 && !isPhone(shots[0]) && isPhone(shots[1]) ? ' mixed' : '') + '">' + shots.map((p) => figure(p, shotName(p))).join('') + '</div>';
+const photosNote = () => detail.missingPhotos.length ? '<p class="quiet hint">' + (detail.missingPhotos.length === 1 ? 'A photo is' : 'Photos are') + ' still missing, and a placeholder is shown: ' + esc(detail.missingPhotos.join(', ')) + '</p>' : '';
 const cli = (job, verb, text) => command('npx ds-factory ' + verb + ' ' + shortId(job) + (text ? ' -m "' + text + '"' : ''));
 const goal = (text) => '<p class="goal"><span class="quiet">Done when</span>' + esc(text) + '</p>';
 
@@ -593,12 +615,15 @@ function lookView(job) {
 }
 
 const directionShot = (id) => detail.previews.find((p) => p.task === 'directions' && p.rel.split('/').pop().startsWith(id + '.'));
+/** The real pages, for designs made with ds-designer. The pictures below show them standing still. */
+const liveButton = () => detail.html ? '<p style="margin-bottom:14px"><button type="button" class="btn" data-key="open-live" data-live>' + icon(ICONS.open) + 'Open live</button></p>' : '';
+
 /** Three small pictures to compare, and the chosen one large. */
 function directionsView() {
   const list = detail.directions, now = list.find((d) => d.id === picked) || list[0], shot = now && directionShot(now.id);
   if (!now) return part('Three directions', '<p>The notes of the designer could not be read. Request changes to get new directions.</p>');
   return part('Three directions', '<p class="quiet hint">Rough layouts of the first screen. Only the one that you pick is finished.</p><div class="pick" role="group" aria-label="Directions">' +
-    list.map((d) => { const s = directionShot(d.id); return '<button type="button" data-pick="' + esc(d.id) + '" aria-pressed="' + (d === now) + '">' + (s ? '<img src="' + esc(s.url) + '" alt="">' : '') + '<span>' + esc(d.id) + ': ' + esc(d.name) + '</span></button>'; }).join('') + '</div><p style="margin-bottom:12px">' + esc(now.idea) + '</p>' +
+    list.map((d) => { const s = directionShot(d.id); return '<button type="button" data-pick="' + esc(d.id) + '" aria-pressed="' + (d === now) + '">' + (s ? '<img src="' + esc(s.url) + '" alt="">' : '') + '<span>' + esc(d.id) + ': ' + esc(d.name) + '</span></button>'; }).join('') + '</div><p style="margin-bottom:12px">' + esc(now.idea) + '</p>' + liveButton() +
     (shot ? '<figure class="big"><a href="' + esc(shot.url) + '" target="_blank" rel="noopener" title="Open in a new tab"><img src="' + esc(shot.url) + '" alt="Direction ' + esc(now.id) + '"></a></figure>' : ''));
 }
 
@@ -607,7 +632,7 @@ const ART_BY = { you: ['Yours', 'green'], agent: ['Generated', 'sky'], reference
 function artworkView(job) {
   if (!detail.artwork.length || !(/-review$/.test(job.stage) || stageOf(job) === 'design' && job.id !== runningJob)) return '';
   const missing = detail.artwork.some((a) => !a.url);
-  return part('Pictures', (missing ? '<p class="quiet hint">Add your own for the best result. If one is missing, the designer generates it when it has an image tool. Otherwise it leaves a marked placeholder.</p>' : '') +
+  return part('Pictures', (missing ? '<p class="quiet hint">Add your own for the best result. ' + (detail.html ? 'The design shows a placeholder for a missing one.' : 'If one is missing, the designer generates it when it has an image tool. Otherwise it leaves a marked placeholder.') + '</p>' : '') +
     detail.artwork.map((a) => '<div class="art">' + (a.url ? '<img src="' + esc(a.url) + '" alt="' + esc(a.shows) + '">' : '<span class="hole">' + icon(ICONS.picture) + '</span>') +
       '<div><b>' + esc(a.shows) + '</b><div class="labels">' + chip(...(a.url ? ART_BY[a.by] : ['Missing', 'amber'])) + '<span class="quiet">' + esc(a.size.replace('x', ' × ')) + '</span></div></div>' +
       '<div class="do">' + (a.url ? '' : '<button type="button" class="btn small bare" data-copy="' + esc(a.prompt) + '" data-said="The description is copied. Paste it into an image generator." title="Copy a description for an image generator">Copy prompt</button>') +
@@ -615,7 +640,7 @@ function artworkView(job) {
 }
 
 /** The agents work in a chat of the person, and none has picked up this job yet. */
-const chatView = (chat) => chat ? part(chat.goOn ? 'Go on in your chat' : 'Start in a new chat', '<p>' + (chat.goOn ? 'Write “go on” in the chat that leads this job. If you closed it, open a new chat in this project and paste this line:' : 'The agents work in your chat. Open a new chat in this project and paste this line:') + '</p>' + command(chat.message)) : '';
+const chatView = (chat) => chat ? part(chat.goOn ? 'Go on in your chat' : 'Start in a new chat', '<p>' + (chat.full ? 'The chat that led this job is full. The job is saved. Open a new chat in this project and paste this line:' : chat.goOn ? 'Write “go on” in the chat that leads this job. If you closed it, open a new chat in this project and paste this line:' : 'The agents work in your chat. Open a new chat in this project and paste this line:') + '</p>' + command(chat.message)) : '';
 
 /** What the decision is about. */
 function workOf(job) {
@@ -623,17 +648,22 @@ function workOf(job) {
   if (job.stage === 'plan-review') return part('Plan', (typeOf(job) === 'develop' ? '<p class="quiet" style="margin-bottom:10px">This job has no design step: after you approve, the agents build it.</p>' : '') + planView()) + lookView(job);
   if (job.stage === 'design-review') {
     const task = detail.tasks[job.taskIndex], shots = currentShots(job);
-    const mixed = shots.length === 2 && !isPhone(shots[0]) && isPhone(shots[1]);
     return part('Design ' + (job.taskIndex + 1) + ' of ' + detail.tasks.length + (task ? ': ' + esc(task.title) : ''),
-      (shots.length ? '<div class="screens' + (mixed ? ' mixed' : '') + '">' + shots.map((p) => figure(p, shotName(p))).join('') + '</div>' : '<p>This design has no screens.</p>') + (task ? goal(task.done_when) : '') +
+      liveButton() + photosNote() + (shots.length ? screens(shots) : '<p>This design has no screens.</p>') + (task ? goal(task.done_when) : '') +
       (detail.critic ? '<div class="critic">' + agent('reviewer-design') + '<p>The critic ' + esc(detail.critic) + '.</p></div>' : ''));
   }
-  if (job.stage === 'needs-info') return part('The agents ask', '<p>' + esc(job.question) + '</p><p class="quiet">Answer in your terminal:</p>' + cli(job, 'reply', 'your answer'));
+  if (job.stage === 'final-review') {
+    const shots = currentShots(job), design = detail.previews.filter((p) => /^T\d+$/.test(p.task));
+    return part('The finished app', '<p class="quiet hint">All checks passed. After you approve, this is delivered.</p>' + photosNote() + (shots.length ? screens(shots) : '<p>There are no pictures, because this app is not opened in a browser. Look at it yourself before you approve: ' + esc(job.worktree) + '</p>')) +
+      (design.length ? part('', fold('The design that you approved', liveButton() + screens(design))) : '');
+  }
+  if (job.stage === 'needs-info') return part('The agents ask', '<p style="white-space:pre-line">' + esc(job.question) + '</p>' + (job.source === 'github' ? '<p class="quiet hint">You can answer here or on the GitHub issue.</p>' : ''));
   if (job.stage === 'needs-human') {
     return '<section class="part"><div class="stop"><p>' + esc(reasonOf(job)) + '</p></div>' + (job.question ? '<p style="margin-top:12px">' + esc(job.question) + '</p>' : '') + (job.error ? fold('Technical details', '<pre>' + esc(job.error) + '</pre>') : '') +
-      fold('Other ways to go on', '<p class="quiet">' + (typeOf(job) === 'develop' ? 'Plan it again' : 'Start the design again') + ':</p>' + cli(job, 'redesign', 'what to change') + '<p class="quiet" style="margin-top:12px">Drop the job:</p>' + cli(job, 'reject', 'reason')) + '</section>';
+      fold('Other ways to go on', '<p class="quiet">' + (typeOf(job) === 'develop' ? 'Plan it again' : 'Start the design again') + ':</p>' + cli(job, 'redesign', 'what to change')) + '</section>';
   }
   if (job.stage === 'rejected') return part('Why it was rejected', '<p>' + esc(reasonOf(job)) + '</p>');
+  if (job.stage === 'done' && photosNote()) return part('Photos', photosNote()) + part('Plan', planView());
   return detail.tasks.length ? part('Plan', planView()) : part('', '<p class="quiet">The agents have not made a plan yet.</p>');
 }
 
@@ -641,14 +671,18 @@ const button = (act, text, css) => '<button type="button" class="btn ' + (css ||
 /** Before this there is nothing that the builder could fix. */
 const canFeedback = (job) => job.stage === 'needs-human' && Boolean(typeOf(job) === 'develop' ? job.planHash : job.designHash);
 
+const dropView = (job) => isYours(job) ? part('', fold('Drop this job', '<p class="quiet">The code that the agents wrote for it is deleted. The plan, the design and the reports stay in the job folder.</p><p style="margin-top:10px">' + button('drop', 'Drop the job', 'small') + '</p>')) : '';
+
 /** The decisions, in the footer together with the text box. */
 function actionsOf(job) {
+  if (isRunning(job)) return job.stage === 'delivering' ? '' : button('stop', icon(ICONS.close) + 'Stop', 'apart');
+  if (job.stage === 'needs-info') return button('write', 'Answer', 'go');
   if (job.stage === 'direction-review' && detail.directions.length) {
-    return button(running ? 'approve' : 'approve-run', icon(ICONS.check) + 'Pick ' + picked + (running ? '' : ' and run'), 'go') + (running ? '' : button('approve', 'Pick ' + picked + ' only')) + button('write', 'Ask for others', 'apart');
+    return button(running ? 'approve' : 'approve-run', icon(ICONS.check) + 'Pick ' + picked + (running ? '' : ' and run'), 'go') + (running ? '' : button('approve', 'Pick ' + picked + ' only')) + button('write', 'Write a note or ask for others', 'apart');
   }
   if (job.stage === 'direction-review') return button('write', 'Request changes', 'go');
-  if (job.stage === 'plan-review' || job.stage === 'design-review') {
-    return button(running ? 'approve' : 'approve-run', icon(ICONS.check) + (running ? 'Approve' : 'Approve and run'), 'go') + (running ? '' : button('approve', 'Approve only')) + button('write', 'Request changes', 'apart');
+  if (/^(plan|design|final)-review$/.test(job.stage)) {
+    return button(running ? 'approve' : 'approve-run', icon(ICONS.check) + (running ? 'Approve' : job.stage === 'final-review' ? 'Approve and deliver' : 'Approve and run'), 'go') + (running ? '' : button('approve', 'Approve only')) + button('write', 'Request changes', 'apart');
   }
   if (job.stage === 'needs-human') {
     const wait = job.resumeStage && running ? '<span class="quiet">You can try again when the current run has ended.</span>' : '';
@@ -686,14 +720,28 @@ function filesOf(job) {
     (others.length ? '<div class="screens more">' + others.map((p) => figure(p, p.task.replace('round-', 'Round ').replace(/^T(\d+)$/, 'Design $1').replace('directions', 'Direction') + (p.task === 'directions' ? ' ' : ', ') + shotName(p))).join('') + '</div>' : ''));
 }
 
+/** Which agent used how much, in the order in which they first worked. */
+function tokensOf(job) {
+  const total = job.metrics.reduce((sum, m) => sum + (m.tokens || 0), 0), silent = job.metrics.filter((m) => !m.tokens).length;
+  if (!total) return '';
+  const rows = [...new Set(job.metrics.map((m) => m.role))].map((role) => {
+    const runs = job.metrics.filter((m) => m.role === role), sum = runs.reduce((all, m) => all + (m.tokens || 0), 0), share = Math.round(sum / total * 100);
+    return '<tr><th scope="row">' + agent(role) + (AGENTS[role]?.[0] || esc(role)) + '</th><td>' + runs.length + '</td><td>' + (sum ? short(sum) : 'unknown') + '</td><td>' + (!sum ? '' : share ? share + '%' : 'under 1%') + '</td></tr>';
+  }).join('');
+  return part('Tokens', '<table class="use"><thead><tr><th scope="col">Agent</th><th scope="col">Runs</th><th scope="col">Tokens</th><th scope="col">Share</th></tr></thead><tbody>' + rows + '</tbody></table><p class="quiet hint">Every step sends the conversation again. Most providers charge less for those repeated tokens, and they are included here.' + (silent ? ' ' + silent + (silent === 1 ? ' run' : ' runs') + ' reported no tokens.' : '') + '</p>');
+}
+
+/** Where an approval came from. In a chat an agent types the command, so the person can see here whether it was told to. */
+const VIA = { dashboard: 'in this dashboard', terminal: 'in a terminal', chat: 'through a chat with an agent' };
+
 /** What the agents did and what the person told them, newest first. */
 function activityOf(job, info) {
   const entry = (who, name, when, text, note) => '<li>' + who + '<div><b>' + esc(name) + '</b><span class="quiet">' + when + '</span><p>' + esc(text) + (note ? ' <span class="quiet">(' + note + ')</span>' : '') + '</p></div></li>';
   const events = job.metrics.map((m) => {
     const a = AGENTS[m.role] || [m.role, 'sp', 'Worked on the job', ''];
     const at = Date.parse(m.startedAt) + m.seconds * 1000;
-    return { at: at || 0, html: entry(agent(m.role), a[0], at ? ago(new Date(at).toISOString()) : '', a[2], [minutes(m.seconds), money(m.costUsd)].filter(Boolean).join(', ')) };
-  }).concat(detail.messages.map((m) => ({ at: Date.parse(m.at), html: entry(YOU, 'You', m.about + ', ' + ago(m.at), m.text) }))).sort((a, b) => b.at - a.at);
+    return { at: at || 0, html: entry(agent(m.role), a[0], at ? ago(new Date(at).toISOString()) : '', a[2], used(m)) };
+  }).concat((job.decisions || []).map((d) => ({ at: Date.parse(d.at), html: entry(YOU, 'You', ago(d.at), 'Approved ' + d.what.replace(/^design T/, 'design ') + ' ' + VIA[d.via]) })), detail.messages.map((m) => ({ at: Date.parse(m.at), html: entry(YOU, 'You', m.about + ', ' + ago(m.at), m.text) }))).sort((a, b) => b.at - a.at);
   const now = isRunning(job) && !info.chat ? entry(agent(nowOf(info)), AGENTS[nowOf(info)][0], 'working now', workingOn(info) + ', ' + since(info.updatedAt)) : '';
   return part('Activity', now || events.length ? '<ul class="feed">' + now + events.map((e) => e.html).join('') + '</ul>' : '<p class="quiet">No agent has worked on this job yet.</p>');
 }
@@ -703,9 +751,12 @@ const field = (name, value) => value ? '<div><dt>' + name + '</dt><dd>' + value 
 function renderSheet() {
   const job = detail.job, info = jobs.find((j) => j.id === job.id) || { ...job, taskCount: detail.tasks.length };
   const actions = actionsOf(job), typed = $('message')?.value, top = document.querySelector('.in')?.scrollTop || 0;
-  const canWrite = /-review$/.test(job.stage) || canFeedback(job);
-  const hint = job.stage === 'direction-review' ? 'Write what the new directions should do differently' : canFeedback(job) ? 'Tell the builder what to fix' : 'Write what should change';
-  const send = running ? button('send', 'Send', 'go') : button('send-run', 'Send and run', 'go') + button('send', 'Send only');
+  const canWrite = dropping || /-review$/.test(job.stage) || job.stage === 'needs-info' || canFeedback(job);
+  const choosing = job.stage === 'direction-review' && detail.directions.length > 0;
+  const hint = dropping ? 'Write why you drop this job' : job.stage === 'needs-info' ? 'Write your answer' : choosing ? 'Write a note for the one that you pick, or what new directions should do differently' : job.stage === 'direction-review' ? 'Write what the new directions should do differently' : canFeedback(job) || job.stage === 'final-review' ? 'Tell the builder what to fix' : 'Write what should change';
+  const send = dropping ? button('send-drop', 'Drop the job', 'go')
+    : choosing ? button(running ? 'approve-note' : 'approve-note-run', 'Pick ' + picked + ' with this note', 'go') + button(running ? 'send' : 'send-run', 'Ask for others')
+    : running ? button('send', 'Send', 'go') : button('send-run', 'Send and run', 'go') + button('send', 'Send only');
   const problem = '<p class="problem" id="problem" role="alert"></p>';
   const pr = /^https:\/\//.test(job.prUrl || '') ? '<a href="' + esc(job.prUrl) + '" target="_blank" rel="noopener">Open pull request</a>' : '';
   const type = (job.typeBy === 'you' ? 'You chose ' : 'Intake chose ') + typeOf(job) + (job.typeBy !== 'you' && job.typeReason ? ': ' + job.typeReason : '');
@@ -714,8 +765,8 @@ function renderSheet() {
     '<button type="button" class="tool" data-close aria-label="Close" title="Close">' + icon(ICONS.close) + '</button></div>' +
     '<div class="in">' + (activeFile ? fileHead(job) + '<div class="page" id="viewer"></div></div>' : '<h2 id="sheet-title">' + esc(job.title) + '</h2><div class="body"><dl class="fields">' +
     field('Status', say(info, true) + '<span class="quiet">' + esc(statusDetail(info)) + '</span>') + field(/-review$/.test(job.stage) ? 'Made by' : isFinished(job) ? 'Last agent' : 'Agent', agent(roleOf(info)) + role[0]) + field('Labels', labelsOf(info, true)) +
-    field('Used so far', info.seconds ? [minutes(info.seconds), money(info.costUsd)].filter(Boolean).join(', ') : '') + field('Issue', job.issue ? esc(job.issue) : '') + field('Delivery', pr) + '</dl>' + (job.stage === 'plan-review' ? '<div class="type"><span class="quiet">' + esc(type) + '</span>' + button('type', 'Make it a ' + otherType(job) + ' job', 'small') + '</div>' : '') +
-    '<div class="work">' + chatView(info.chat) + workOf(job) + artworkView(job) + '</div><div class="more-info">' + filesOf(job) + activityOf(job, info) + '</div></div></div>') +
+    field('Used so far', info.seconds ? used(info) : '') + field('Issue', job.issue ? esc(job.issue) : '') + field('Delivery', pr) + '</dl>' + (job.stage === 'plan-review' ? '<div class="type"><span class="quiet">' + esc(type) + '</span>' + button('type', 'Make it a ' + otherType(job) + ' job', 'small') + '</div>' : '') +
+    '<div class="work">' + chatView(info.chat) + workOf(job) + artworkView(job) + dropView(job) + '</div><div class="more-info">' + filesOf(job) + tokensOf(job) + activityOf(job, info) + '</div></div></div>') +
     (!activeFile && (canWrite || actions) ? '<div class="foot-bar">' + problem + (canWrite ? '<textarea id="message" aria-label="' + hint + '" placeholder="' + hint + '"></textarea><div class="send">' + send + button('cancel', 'Cancel', 'bare apart') + '</div>' : '') + (actions ? '<div class="choices">' + actions + '</div>' : '') + '</div>' : '');
   document.querySelector('.in').scrollTop = top;
   if ($('message')) $('message').value = typed ?? drafts.get(job.id) ?? '';
@@ -834,23 +885,30 @@ function toast(text, bad = false) {
 function showWriting(on) {
   writing = on;
   $('sheet').classList.toggle('writing', on);
-  $('sheet').querySelectorAll('[data-act^="send"]').forEach((b) => { b.disabled = !$('message').value.trim(); });
+  $('sheet').querySelectorAll('.send [data-act]:not([data-act="cancel"])').forEach((b) => { b.disabled = !$('message').value.trim(); });
 }
 
 async function act(name) {
   if (name === 'write') { showWriting(true); $('message').focus(); return; }
-  if (name === 'cancel') { drafts.delete(selected); $('message').value = ''; $('problem').textContent = ''; showWriting(false); await loadDetail(); return; }
+  if (name === 'drop') { dropping = true; await renderSheet(); showWriting(true); $('message').focus(); return; }
+  if (name === 'cancel') {
+    drafts.delete(selected); $('message').value = ''; $('problem').textContent = ''; showWriting(false);
+    if (dropping) { dropping = false; await renderSheet(); }
+    await loadDetail();
+    return;
+  }
+  if (name === 'stop' && !confirm('Stop the agents that work on this job now? What they saved stays, and you can go on later.')) return;
   const text = $('message')?.value.trim() || '';
-  if (name.startsWith('send') && !text) return;
+  if (/^send|note/.test(name) && !text) return;
   const id = selected, heading = detail.job.title, step = stepOf(detail.job);
   const shown = () => selected === id; // the person may have opened another job while waiting
   const lock = (on) => $('sheet').querySelectorAll('[data-act]').forEach((b) => { b.disabled = on; }); // showWriting() sets them again
   lock(true);
   try {
     const now = await api('/api/jobs/' + encodeURIComponent(id));
-    if (stepOf(now.job) !== step) { if (shown()) await loadDetail(); return; }
-    const verb = name === 'approve-run' ? 'approve' : name === 'type' ? 'request-changes' : name.startsWith('send') ? canFeedback(now.job) ? 'feedback' : 'request-changes' : name;
-    const body = { ...(name.endsWith('-run') ? { run: true } : {}), ...(name.startsWith('approve') && now.job.stage === 'direction-review' ? { pick: picked } : name === 'type' ? { message: text, type: otherType(now.job) } : name.startsWith('send') ? { message: text } : {}) };
+    if (name !== 'stop' && stepOf(now.job) !== step) { if (shown()) await loadDetail(); return; }
+    const verb = name.startsWith('approve') ? 'approve' : name === 'type' ? 'request-changes' : name === 'send-drop' ? 'reject' : name.startsWith('send') ? canFeedback(now.job) ? 'feedback' : now.job.stage === 'needs-info' ? 'reply' : 'request-changes' : name;
+    const body = { ...(name.endsWith('-run') ? { run: true } : {}), ...(name.startsWith('approve') && now.job.stage === 'direction-review' ? { pick: picked, ...(name.includes('note') ? { note: text } : {}) } : name === 'type' ? { message: text, type: otherType(now.job) } : name.startsWith('send') ? { message: text } : {}) };
     const res = await post(id, verb, body);
     drafts.delete(id);
     if (shown()) closeJob();
@@ -878,6 +936,22 @@ async function addPicture(input) {
     input.disabled = false;
     input.value = '';
   }
+}
+
+/** The tab is opened first, because a browser blocks one that opens after waiting. */
+async function openLive(control) {
+  const id = selected, tab = window.open('', '_blank');
+  control.disabled = true;
+  try {
+    const { url } = await post(id, 'live', { pick: picked });
+    if (!tab) throw new Error('Your browser blocked the new tab. Open ' + url);
+    tab.opener = null;
+    tab.location.replace(url);
+  } catch (err) {
+    tab?.close();
+    toast(err.message, true);
+  }
+  control.disabled = false;
 }
 
 /** Run or retry straight from a card. */
@@ -913,6 +987,7 @@ document.addEventListener('click', (e) => {
   else if (e.target.closest('#live')) { if (runningJob) openJob(runningJob); }
   else if (e.target.closest('#needs')) { view = 'list'; localStorage.setItem('ds-factory-view', view); render(); $('main').scrollTop = 0; }
   else if (hit('pick')) { picked = hit('pick').dataset.pick; renderSheet(); $('sheet').querySelector('[data-pick="' + picked + '"]').focus({ preventScroll: true }); }
+  else if (hit('live')) openLive(hit('live'));
   else if (hit('act')) act(hit('act').dataset.act);
   else if (hit('view')) { view = hit('view').dataset.view; localStorage.setItem('ds-factory-view', view); render(); }
   else if (hit('more')) { allDone = true; render(); }
@@ -927,7 +1002,7 @@ document.addEventListener('click', (e) => {
   } else if (hit('close') || (pressedBeside && beside(e))) closeJob();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.target.id === 'message' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) act(running ? 'send' : 'send-run');
+  if (e.target.id === 'message' && e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('sheet').querySelector('.send [data-act^="approve"]')) act($('sheet').querySelector('.send .btn').dataset.act); // text for a direction can mean two things
 });
 $('sheet').addEventListener('cancel', (e) => { e.preventDefault(); closeJob(); }); // Escape
 /** Back and Forward of the browser, and a reload on an open job. */

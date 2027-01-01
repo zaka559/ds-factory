@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ICON_SETS, isKnownSet, type IconSet } from './icons.js';
-import { JOB_TYPES, type Direction, type IntakeResult, type JobType, type PlanTask } from './types.js';
+import { JOB_TYPES, PAGE_SIZES, type Direction, type IntakeResult, type JobType, type PageSize, type PlanPage, type PlanTask } from './types.js';
 
 export function extractJsonBlocks(markdown: string): unknown[] {
   const blocks: unknown[] = [];
@@ -77,7 +77,36 @@ export function parseIntake(markdown: string): IntakeResult {
   return result;
 }
 
-export function parsePlan(markdown: string): PlanTask[] {
+/** The HTML pages of one task, for jobs that design with ds-designer. */
+function parsePages(id: string, raw: unknown): PlanPage[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error(`task ${id} missing pages: name at least one HTML page`);
+  const pages = raw.map((value: unknown): PlanPage => {
+    const p = (value ?? {}) as Record<string, unknown>;
+    if (!isString(p.file) || !/^[a-z0-9][a-z0-9-]{0,60}\.html$/.test(p.file)) throw new Error(`task ${id}: invalid page file ${JSON.stringify(p.file)} (small letters, digits and "-", such as "home.html")`);
+    if (!isString(p.title)) throw new Error(`task ${id}: page ${p.file} missing title`);
+    const sizes = p.sizes as PageSize[];
+    if (!Array.isArray(sizes) || sizes.length === 0 || new Set(sizes).size < sizes.length || sizes.some((s) => !PAGE_SIZES.includes(s))) throw new Error(`task ${id}: page ${p.file} needs "sizes" with "desktop", "phone" or both`);
+    return { file: p.file, title: p.title.trim(), sizes };
+  });
+  if (new Set(pages.map((p) => p.file)).size < pages.length) throw new Error(`task ${id} names a page twice`);
+  return pages;
+}
+
+/** A designer cannot write into the folder of another task, so a page that is split over tasks would never be whole. */
+function refuseSplitPages(tasks: PlanTask[]): void {
+  const fix = 'One page belongs to one task, with all its sections and states. Put the work on it into one task, and do not plan a task that only puts pages together';
+  for (const [i, task] of tasks.entries()) {
+    for (const other of tasks.slice(0, i)) {
+      const file = task.pages?.find((p) => other.pages?.some((o) => o.file === p.file))?.file;
+      if (file) throw new Error(`tasks ${other.id} and ${task.id} both have the page ${file}. ${fix}`);
+      const route = task.app_routes.find((r) => other.app_routes.includes(r));
+      if (route) throw new Error(`tasks ${other.id} and ${task.id} both have the route "${route}". ${fix}. For screens without an address of their own, name the route in the first task only`);
+    }
+  }
+}
+
+/** `withPages`: the plan belongs to a job that designs with ds-designer, so each task must name its pages. */
+export function parsePlan(markdown: string, withPages = false): PlanTask[] {
   const blocks = extractJsonBlocks(markdown) as Array<Record<string, unknown>>;
   const block = blocks.find((b) => b && typeof b === 'object' && Array.isArray(b.tasks));
   if (!block) throw new Error('plan.md is missing a fenced JSON block with "tasks"');
@@ -112,8 +141,10 @@ export function parsePlan(markdown: string): PlanTask[] {
       tool: isString(t.tool) ? t.tool.trim() : '',
       done_when: (t.done_when as string).trim(),
       app_routes,
+      ...(withPages ? { pages: parsePages(id, t.pages) } : {}),
     });
   }
+  if (withPages) refuseSplitPages(tasks);
   return tasks;
 }
 

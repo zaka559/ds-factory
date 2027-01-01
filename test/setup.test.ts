@@ -233,8 +233,8 @@ test('detect: asking OpenCode for MCP servers ends when nothing changes or an an
 });
 
 test('prompts: the hint is part of the label, so every choice shows it', () => {
-  assert.deepEqual(clackOptions([{ value: 'a', label: 'Figma', hint: 'connected' }, { value: 'b', label: 'Other' }]), [
-    { value: 'a', label: 'Figma: connected' },
+  assert.deepEqual(clackOptions([{ value: 'a', label: 'Penpot', hint: 'connected' }, { value: 'b', label: 'Other' }]), [
+    { value: 'a', label: 'Penpot: connected' },
     { value: 'b', label: 'Other' },
   ]);
 });
@@ -332,14 +332,15 @@ test('render config: typed text survives YAML', () => {
 });
 
 test('design tools: known names get their own notes', () => {
-  assert.equal(designFor('plugin:x:figma').tool, 'Figma');
+  assert.equal(designFor('ds-designer').tool, 'ds-designer');
+  assert.doesNotMatch(designFor('ds-designer').notes, /MCP/);
   assert.equal(designFor('penpot').tool, 'Penpot');
   assert.equal(designFor('pencil').tool, 'Pencil (pen.dev)');
   assert.equal(designFor('pen.dev').tool, 'Pencil (pen.dev)');
   assert.equal(designFor('Sketch').tool, 'Sketch');
   assert.match(designFor('pencil').notes, /\.pen file/);
-  assert.match(designFor('figma').notes, /file link/);
-  for (const name of ['pencil', 'figma', 'penpot', 'Sketch']) assert.match(designFor(name).notes, /raster PNG\/JPG\/WebP previews/);
+  assert.match(designFor('penpot').notes, /file link/);
+  for (const name of ['pencil', 'penpot', 'Sketch']) assert.match(designFor(name).notes, /raster PNG\/JPG\/WebP previews/);
 });
 
 test('render rules: no blanks reach the agents', () => {
@@ -426,7 +427,7 @@ test('recommended: the installed harness is used, OpenCode when both are', () =>
   const claude = recommendedAnswers(machine(absent(OPENCODE), CLAUDE), {}).answers;
   assert.equal(claude.defaultHarness, 'claude-code');
   assert.deepEqual(claude.harnesses, [{ name: 'claude-code', models: { fast: 'haiku', smart: 'opus', vision: 'opus' } }]);
-  assert.equal(claude.design.tool, 'Figma');
+  assert.equal(claude.design.tool, 'ds-designer');
   const both = recommendedAnswers(machine(OPENCODE, CLAUDE), {}).answers;
   assert.deepEqual(both.harnesses.map((h) => h.name), ['opencode']);
   assert.equal(both.mode, 'session');
@@ -459,15 +460,26 @@ test('recommended: vision falls back to another provider, never to a higher pric
   assert.equal(pick(model('opencode/a', 4, false), model('beta/v', 5, true)).answers.harnesses[0].models.vision, 'beta/v');
 });
 
-test('recommended: design tool is the first connected one, Penpot before the others, else Penpot with a warning', () => {
-  const tool = (mcp: HarnessDetection['mcp']) => recommendedAnswers(machine({ ...OPENCODE, mcp }, CLAUDE), {});
-  assert.equal(tool([{ name: 'penpot', connected: true }, { name: 'figma', connected: true }]).answers.design.tool, 'Penpot');
-  assert.equal(tool([{ name: 'pencil', connected: true }, { name: 'penpot', connected: true }]).answers.design.tool, 'Penpot');
-  assert.equal(tool([{ name: 'pencil', connected: true }, { name: 'penpot', connected: false }]).answers.design.tool, 'Pencil (pen.dev)');
-  const off = tool([{ name: 'figma', connected: false }]);
-  assert.equal(off.answers.design.tool, 'Penpot');
-  assert.ok(off.warnings.some((w) => /design tasks will stop until it is connected/i.test(w)));
-  assert.equal(tool([{ name: 'pencil', connected: true }]).warnings.length, 0);
+test('recommended: design tool is ds-designer, with a warning when it is missing or too old', () => {
+  const tool = (dsDesigner: Detection['dsDesigner'], mcp: HarnessDetection['mcp'] = []) => recommendedAnswers({ ...machine({ ...OPENCODE, mcp }, CLAUDE), dsDesigner }, {});
+  const ready = tool({ version: '0.6.1', missing: [] });
+  assert.equal(ready.answers.design.tool, 'ds-designer');
+  assert.deepEqual(ready.warnings, []);
+  assert.deepEqual(tool(undefined).warnings, [], 'not checked is no problem');
+  for (const [state, text] of [[{ missing: [] }, /not found/], [{ version: '0.5.0', missing: [] }, /0\.5\.0 is too old/], [{ version: '0.6.1', missing: ['No browser was found.'] }, /No browser was found\. Design/]] as const) {
+    const off = tool({ ...state, missing: [...state.missing] }, [{ name: 'penpot', connected: true }]);
+    assert.equal(off.answers.design.tool, 'ds-designer');
+    assert.match(off.warnings[0], text);
+    assert.match(off.warnings[0], /Design tasks will stop until this is fixed\./);
+    assert.match(off.warnings[1], /Penpot is connected\. To use it instead of ds-designer, pass --design-tool penpot\./);
+  }
+});
+
+test('recommended: a chosen MCP design tool warns when it is not connected or could not be checked', () => {
+  const warnings = (mcp: HarnessDetection['mcp']) => recommendedAnswers(machine({ ...OPENCODE, mcp }, CLAUDE), { designTool: 'penpot' }).warnings;
+  assert.deepEqual(warnings([{ name: 'penpot', connected: true }]), []);
+  assert.match(warnings([{ name: 'penpot', connected: false }]).join(), /Penpot is not connected in OpenCode\. Design tasks will stop until it is connected\./);
+  assert.match(warnings(undefined).join(), /Penpot could not be checked in OpenCode/);
 });
 
 test('recommended: flags override detected values', () => {
@@ -494,8 +506,10 @@ test('summaries: detection and answers name what matters', () => {
   assert.match(found, /OpenCode 2\.2\.6, 6 models, pencil connected/);
   assert.match(found, /Claude Code not found/);
   assert.match(describeDetection(machine({ ...OPENCODE, models: [], mcp: undefined }, CLAUDE)).join('\n'), /models could not be listed, MCP servers could not be checked/);
+  assert.match(describeDetection({ ...machine(OPENCODE, CLAUDE), dsDesigner: { version: '0.6.1', missing: [] } }).join('\n'), /^ds-designer 0\.6\.1$/m);
+  assert.match(describeDetection({ ...machine(OPENCODE, CLAUDE), dsDesigner: { missing: [] } }).join('\n'), /^ds-designer not found$/m);
   const text = summarizeAnswers(answersWith({ ...CLAUDE_ANSWERS, mode: 'cli' }));
-  for (const part of ['opus', 'haiku', '--permission-mode auto', 'Penpot', 'local', 'npm run lint']) assert.ok(text.includes(part), part);
+  for (const part of ['opus', 'haiku', '--permission-mode auto', 'ds-designer', 'local', 'npm run lint']) assert.ok(text.includes(part), part);
   const chat = summarizeAnswers(answersWith(CLAUDE_ANSWERS));
   assert.match(chat, /you run them in your chat \(its model does the work\)/);
   assert.doesNotMatch(chat, /opus|haiku/, 'chat mode names no models');
@@ -590,8 +604,8 @@ test('detect: a command that leaves a background process behind does not block f
 });
 
 test('wizard: reconfigure keeps the design tool and its notes when the harness changes', async () => {
-  const design = { tool: 'Figma', notes: 'my notes' };
-  const input = wizardInput({ keepDesign: true });
+  const design = { tool: 'Penpot', notes: 'my notes' };
+  const input = wizardInput();
   input.initial = { ...input.initial, design };
   const answers = await runWizard(input, scripted([[/1\/6 Harness/, 'claude-code']]).ui);
   assert.equal(answers?.defaultHarness, 'claude-code');
@@ -686,15 +700,15 @@ test('wizard: both harnesses can be set up, with one default', async () => {
   assert.equal(answers?.harnesses[1].models.smart, 'opus');
 });
 
-test('wizard: changing the harness updates models and design tool suggestions', async () => {
+test('wizard: changing the harness updates the models and keeps ds-designer', async () => {
   const answers = await runWizard(wizardInput(), scripted([[/^1\/6 Harness/, 'claude-code']]).ui);
   assert.deepEqual(answers?.harnesses, [{ name: 'claude-code', models: { fast: 'haiku', smart: 'opus', vision: 'opus' } }]);
-  assert.equal(answers?.design.tool, 'Figma');
+  assert.equal(answers?.design.tool, 'ds-designer');
 });
 
 test('wizard: design tools can be typed or picked while disconnected', async () => {
-  const picked = scripted([[/^4\/6 Design/, 'Figma']]);
-  assert.equal((await runWizard(wizardInput(), picked.ui))?.design.tool, 'Figma');
+  const picked = scripted([[/^4\/6 Design/, 'Penpot']]);
+  assert.equal((await runWizard(wizardInput(), picked.ui))?.design.tool, 'Penpot');
   assert.match(picked.notes.join('\n'), /design tasks will stop until it is connected/i);
   const typed = scripted([[/^4\/6 Design/, ''], [/Name of the design tool/, 'Sketch']]);
   assert.equal((await runWizard(wizardInput(), typed.ui))?.design.tool, 'Sketch');
@@ -820,7 +834,7 @@ test('init without a terminal: nothing is written, and each open question is lis
     assert.match(res.out, /nothing was written/);
     for (const part of ['--mode', '--delivery', '--base', '--yes', 'PowerShell']) assert.ok(res.out.includes(part), part);
     assert.doesNotMatch(res.out, /--model-(fast|smart|vision)/, 'chat mode uses no model ids');
-    assert.match(res.out, /--design-tool .*penpot \(connected\), pencil \(connected\), figma \(not connected\)/);
+    assert.match(res.out, /--design-tool .*ds-designer \(recommended\), penpot \(connected\), pencil \(connected\)$/m);
     assert.doesNotMatch(res.out, /--harness/, 'only one harness is installed');
 
     const partly = await cli(dir, ['init', '--design-tool', 'penpot', '--mode', 'cli'], { detect: twoTools });
@@ -843,16 +857,16 @@ test('init --yes: other connected design tools are named', async () => {
   await withDir(async (dir) => {
     const res = await cli(dir, ['init', '--yes'], { detect: twoTools });
     assert.equal(res.code, 0, res.err);
-    assert.match(res.out, /Pencil \(pen\.dev\) is also connected\. To use it, pass --design-tool pencil\./);
-    assert.equal(loadConfig(dir).design.tool, 'Penpot');
+    assert.match(res.out, /Pencil \(pen\.dev\) is connected\. To use it instead of ds-designer, pass --design-tool pencil\./);
+    assert.equal(loadConfig(dir).design.tool, 'ds-designer');
     const chosen = await cli(dir, ['init', '--reconfigure', '--yes', '--design-tool', 'pencil'], { detect: twoTools });
     assert.equal(chosen.code, 0, chosen.err);
     assert.equal(loadConfig(dir).design.tool, 'Pencil (pen.dev)');
   });
 });
 
-test('wizard: connected design tools come first', async () => {
-  const input = wizardInput({ detection: machine({ ...OPENCODE, mcp: [{ name: 'figma', connected: true }] }, absent(CLAUDE)) });
+test('wizard: ds-designer comes first, then connected tools, and Figma is not offered', async () => {
+  const input = wizardInput({ detection: machine({ ...OPENCODE, mcp: [{ name: 'figma', connected: true }, { name: 'pencil', connected: true }] }, absent(CLAUDE)) });
   let labels: string[] = [];
   const { ui } = scripted([]);
   await runWizard(input, {
@@ -862,20 +876,20 @@ test('wizard: connected design tools come first', async () => {
       return ui.select(o);
     },
   });
-  assert.deepEqual(labels.slice(0, 3), ['Figma', 'Penpot', 'Pencil (pen.dev)']);
+  assert.deepEqual(labels, ['ds-designer', 'Pencil (pen.dev)', 'Penpot', 'Other']);
 });
 
 const ALL_FLAGS = ['--model-fast', 'p/f', '--model-smart', 'p/s', '--model-vision', 'p/v', '--delivery', 'local'];
 
 test('init without a terminal: a flag for every question writes the files', async () => {
   await withDir(async (dir) => {
-    const res = await cli(dir, ['init', '--mode', 'session', '--design-tool', 'figma', '--base', 'dev', ...ALL_FLAGS]);
+    const res = await cli(dir, ['init', '--mode', 'session', '--design-tool', 'penpot', '--base', 'dev', ...ALL_FLAGS]);
     assert.equal(res.code, 0, res.err);
     const config = loadConfig(dir);
-    assert.deepEqual([config.harnesses.opencode.mode, config.design.tool, config.base_branch], ['session', 'Figma', 'dev']);
+    assert.deepEqual([config.harnesses.opencode.mode, config.design.tool, config.base_branch], ['session', 'Penpot', 'dev']);
     assert.equal(gitOk(dir, ['branch', '--show-current']).trim(), 'dev');
     assert.doesNotMatch(res.out, /run unattended/);
-    assert.match(res.out, /Figma is not connected/);
+    assert.match(res.out, /Penpot is not connected/);
   });
 });
 
@@ -1188,7 +1202,7 @@ test('init --reconfigure: existing jobs keep their config', async () => {
 
 test('doctor: warns about text-only design models and disconnected design tools', async () => {
   await withDir(async (dir) => {
-    await cli(dir, ['init', '--yes', '--mode', 'cli', '--model-vision', 'opencode/free-text']);
+    await cli(dir, ['init', '--yes', '--mode', 'cli', '--model-vision', 'opencode/free-text', '--design-tool', 'pencil']);
     const check = (name: string, harness: HarnessDetection) => runDoctor(dir, [harness]).checks.find((c) => c.name === name);
 
     const vision = check('vision-models', OPENCODE);
@@ -1215,14 +1229,14 @@ test('doctor: warns about text-only design models and disconnected design tools'
 });
 
 test('doctor: the tool name of older configs is recognised as Pencil', () => {
-  assert.equal(designConnected('pen.dev', [{ name: 'pencil', connected: true }]), true);
-  assert.equal(designConnected('pen.dev', [{ name: 'figma', connected: true }]), false);
+  assert.equal(designConnected('pen.dev', { mcp: [{ name: 'pencil', connected: true }] }), true);
+  assert.equal(designConnected('pen.dev', { mcp: [{ name: 'penpot', connected: true }] }), false);
 });
 
 test('doctor: problems say how to fix them, and the CLI passes on what it detected', async () => {
   await withDir(async (dir) => {
     const none = machine(absent(OPENCODE), absent(CLAUDE));
-    await cli(dir, ['init', '--yes', '--mode', 'cli'], { detect: async () => none });
+    await cli(dir, ['init', '--yes', '--mode', 'cli', '--design-tool', 'penpot'], { detect: async () => none });
     fs.writeFileSync(configFile(dir), fs.readFileSync(configFile(dir), 'utf8').replace('command: opencode', 'command: no-such-opencode'));
     const details = new Map(runDoctor(dir).checks.map((c) => [c.name, c.detail]));
     assert.match(details.get('harness:opencode') ?? '', /https:\/\/opencode\.ai\/docs\//);

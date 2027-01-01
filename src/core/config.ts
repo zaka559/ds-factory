@@ -59,7 +59,8 @@ export function validateConfig(raw: unknown): ProjectConfig {
     setup: stringArray(projectRaw.setup, 'project.setup'),
     checks: stringArray(projectRaw.checks, 'project.checks'),
   };
-  if (projectRaw.dev !== undefined && projectRaw.dev !== null) {
+  if (projectRaw.dev === false) project.dev = false;
+  else if (projectRaw.dev !== undefined && projectRaw.dev !== null) {
     const devRaw = requireObject(projectRaw.dev, 'project.dev');
     project.dev = {
       command: requireString(devRaw.command, 'project.dev.command'),
@@ -86,6 +87,10 @@ export function validateConfig(raw: unknown): ProjectConfig {
   if (designRaw.directions !== undefined && designRaw.directions !== null) {
     if (typeof designRaw.directions !== 'boolean') throw new Error('design.directions must be true or false');
     design.directions = designRaw.directions;
+  }
+  if (designRaw.final_look !== undefined && designRaw.final_look !== null) {
+    if (typeof designRaw.final_look !== 'boolean') throw new Error('design.final_look must be true or false');
+    design.final_look = designRaw.final_look;
   }
   if (designRaw.critic_rounds !== undefined && designRaw.critic_rounds !== null) {
     const rounds = designRaw.critic_rounds;
@@ -120,11 +125,14 @@ export function validateConfig(raw: unknown): ProjectConfig {
     if (h.session !== undefined) {
       const s = requireObject(h.session, `harnesses.${name}.session`);
       if (s.open !== undefined && typeof s.open !== 'boolean') throw new Error(`harnesses.${name}.session.open must be true or false`);
-      if (s.limit !== undefined && (!Number.isInteger(s.limit) || (s.limit as number) < 20_000)) throw new Error(`harnesses.${name}.session.limit must be a number of tokens, at least 20000`);
+      const percent = typeof s.limit === 'string' ? Number(/^(\d{1,2})\s*%$/.exec(s.limit.trim())?.[1]) : undefined;
+      if (s.limit !== undefined && !(percent === undefined ? Number.isInteger(s.limit) && (s.limit as number) >= 20_000 : percent >= 10 && percent <= 90)) {
+        throw new Error(`harnesses.${name}.session.limit must be a part of the model's memory from "10%" to "90%", or a number of tokens, at least 20000`);
+      }
       sessionCfg = {
         ...(s.command !== undefined ? { command: requireString(s.command, `harnesses.${name}.session.command`) } : {}),
         ...(s.open !== undefined ? { open: s.open } : {}),
-        ...(s.limit !== undefined ? { limit: s.limit as number } : {}),
+        ...(s.limit !== undefined ? { limit: s.limit as number | string } : {}),
       };
     }
     harnesses[name] = {
@@ -175,12 +183,15 @@ export function validateConfig(raw: unknown): ProjectConfig {
   if (!['squash', 'merge', 'rebase'].includes(mergeMethod)) {
     throw new Error('merge_method must be squash, merge or rebase');
   }
+  const approvals = root.approvals ?? undefined;
+  if (approvals !== undefined && approvals !== 'anywhere' && approvals !== 'dashboard') throw new Error('approvals must be anywhere or dashboard');
   const maxRoundsRaw = root.max_rounds ?? 3;
   if (typeof maxRoundsRaw !== 'number' || !Number.isInteger(maxRoundsRaw) || maxRoundsRaw < 1) {
     throw new Error('max_rounds must be a positive integer');
   }
 
   return {
+    ...(approvals ? { approvals } : {}),
     project,
     design,
     base_branch: baseBranch,
@@ -208,6 +219,15 @@ export function loadConfig(repoRoot: string): ProjectConfig {
   return validateConfig(parsed);
 }
 
+/** The setting of today counts, also for a job that started before it. */
+export function onlyDashboardApproves(repoRoot: string, job: { config: ProjectConfig }): boolean {
+  try {
+    return loadConfig(repoRoot).approvals === 'dashboard';
+  } catch {
+    return job.config.approvals === 'dashboard';
+  }
+}
+
 interface ResolvedRole {
   harnessName: string;
   mode: 'cli' | 'session';
@@ -216,11 +236,22 @@ interface ResolvedRole {
   modelId: string;
   sessionCommand?: string;
   openChat: boolean;
-  chatLimit: number;
+  /** Left out = the usual limit. See chatLimit(). */
+  chatLimit?: number | string;
 }
 
 /** Long chats forget and mix things up well before they are technically full. */
-const CHAT_LIMIT = 100_000;
+const CHAT_PART = 0.4;
+/** With a very large memory the part alone is too much: each step sends the whole chat again, and harnesses shorten it by themselves. */
+const CHAT_MAX = 200_000;
+/** The usual size, for a model that does not say its own. */
+const USUAL_WINDOW = 200_000;
+
+/** Tokens at which a chat is full. */
+export function chatLimit(setting: number | string | undefined, window = USUAL_WINDOW): number {
+  if (typeof setting === 'number') return setting;
+  return setting ? Math.round((window * Number.parseInt(setting, 10)) / 100) : Math.min(Math.round(window * CHAT_PART), CHAT_MAX);
+}
 
 export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
   const roleCfg = config.roles[role] ?? { model: 'smart' };
@@ -239,7 +270,7 @@ export function resolveRole(config: ProjectConfig, role: Role): ResolvedRole {
     extraArgs: harness.extra_args ?? [],
     modelId,
     openChat: harness.session?.open ?? true,
-    chatLimit: harness.session?.limit ?? CHAT_LIMIT,
+    ...(harness.session?.limit ? { chatLimit: harness.session.limit } : {}),
     ...(harness.session?.command ? { sessionCommand: harness.session.command } : {}),
   };
 }

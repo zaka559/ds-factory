@@ -4,10 +4,12 @@ import { ensureDir, writeFileAtomic } from '../core/fs.js';
 import { currentBranch, repoRootOf } from '../core/git.js';
 import { jobDir, jobType, resolveJob } from '../core/jobs.js';
 import { resolveRole } from '../core/config.js';
+import { messagesOf } from '../core/messages.js';
 import { leadMessage } from '../core/openRoles.js';
+import { stageHint } from '../core/stageHint.js';
 import { TERMINAL_STAGES, type Job } from '../core/types.js';
 
-export const HANDOFF_REL = path.join('docs', 'handoff-current.md');
+const HANDOFF_REL = path.join('docs', 'handoff-current.md');
 
 function fmtList(items: string[]): string {
   if (items.length === 0) return '- (none)';
@@ -22,6 +24,27 @@ function finishedFiles(repoRoot: string, job: Job): string[] {
   return files.filter((rel) => fs.existsSync(path.join(dir, rel))).map((rel) => `.ds-factory/jobs/${job.id}/${rel}`);
 }
 
+const MAX_SAID = 12;
+const MAX_SAID_CHARS = 500;
+
+/** What the person decided and said, so that a new chat does not ask again. */
+function saidByPerson(repoRoot: string, job: Job): string[] {
+  const dir = jobDir(repoRoot, job.id);
+  const short = (text: string): string => {
+    const line = text.replace(/\s+/g, ' ').trim();
+    return line.length > MAX_SAID_CHARS ? `${line.slice(0, MAX_SAID_CHARS)} ... (shortened)` : line;
+  };
+  const approved = Object.keys(job.taskApprovals);
+  const messages = fs.existsSync(dir) ? messagesOf(dir) : [];
+  return [
+    ...(job.planHash ? ['Approved the plan'] : []),
+    ...(job.direction ? [`Picked direction ${job.direction.id} (${job.direction.name})${job.direction.note ? `: ${short(job.direction.note)}` : ''}`] : []),
+    ...(approved.length ? [`Approved the design of ${approved.join(', ')}`] : []),
+    ...messages.slice(0, MAX_SAID).reverse().map((m) => `${m.at.slice(0, 16).replace('T', ' ')}, ${m.about}: ${short(m.text)}`),
+    ...(messages.length > MAX_SAID ? [`${messages.length - MAX_SAID} older messages are in the job folder`] : []),
+  ];
+}
+
 /** One chat leads the job, and helpers of that chat do the work. */
 function inChat(job: Job): boolean {
   const { mode, sessionCommand } = resolveRole(job.config, 'planner');
@@ -29,7 +52,7 @@ function inChat(job: Job): boolean {
 }
 
 /** `nextSteps` replaces the usual next command, for example with the role that starts now. */
-export function renderHandoff(job: Job | undefined, repoRoot: string, note?: string, nextSteps?: string[]): string {
+function renderHandoff(job: Job | undefined, repoRoot: string, note?: string, nextSteps?: string[]): string {
   const now = new Date().toISOString();
   const branch = (() => {
     try { return currentBranch(repoRoot); } catch { return '(unknown)'; }
@@ -41,6 +64,7 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
     if (job.stage === 'plan-review') next.push(`Review plan: .ds-factory/jobs/${job.id}/plan.md`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'direction-review') next.push(`Compare the directions: .ds-factory/jobs/${job.id}/design/directions/`, `Then: ds-factory approve ${job.id} --pick A (or B, C) OR ds-factory request-changes ${job.id} -m "..."`);
     else if (job.stage === 'design-review') next.push(`Review design: .ds-factory/jobs/${job.id}/design/`, `Then: ds-factory approve ${job.id} OR ds-factory request-changes ${job.id} -m "..."`);
+    else if (job.stage === 'final-review') next.push(...stageHint(job));
     else if (job.stage === 'needs-info') next.push(`Reply: ds-factory reply ${job.id} -m "..."`);
     else if (job.stage === 'needs-human') next.push(`Inspect: ds-factory status ${job.id} --json`, `Then: ds-factory retry ${job.id} OR ds-factory feedback ${job.id} -m "..."`);
     else if (!inChat(job)) next.push(`Continue: ds-factory run ${job.id}`);
@@ -74,8 +98,9 @@ export function renderHandoff(job: Job | undefined, repoRoot: string, note?: str
       : '- (fill in)',
     '',
     '## Not done / blocked',
-    note ? `- ${note}` : (job?.reason ? `- ${job.reason}` : '- (fill in)'),
+    note ? `- ${note}` : job ? `- ${job.question ?? job.reason ?? 'Nothing is blocked. See "Next".'}` : '- (fill in)',
     '',
+    ...(job ? ['## What the person decided and said', fmtList(saidByPerson(repoRoot, job)), ''] : []),
     '## Next (copy/paste)',
     fmtList(next),
     '',

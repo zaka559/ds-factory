@@ -4,12 +4,12 @@ import type { CriticState, PlanTask } from './types.js';
 export const DIRECTIONS = 'directions';
 
 /** The designer gets this like a design task, so progress, pictures and limits work in the same way. */
-export function directionsTask(first: PlanTask): PlanTask {
+export function directionsTask(first: PlanTask, html = false): PlanTask {
   return {
     id: DIRECTIONS,
     title: `Three directions for "${first.title}"`,
     goal: 'Let the human compare three different ideas before one of them is finished',
-    deliverable: 'Three rough boards of the same screen, named "Direction A", "Direction B" and "Direction C"',
+    deliverable: html ? 'Three rough pages of the same screen: A.html, B.html and C.html' : 'Three rough boards of the same screen, named "Direction A", "Direction B" and "Direction C"',
     tool: first.tool,
     done_when: 'A person who sees the three pictures side by side can say what makes each one different, without reading the notes',
     app_routes: [],

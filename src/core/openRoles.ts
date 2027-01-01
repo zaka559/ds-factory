@@ -23,19 +23,27 @@ export interface OpenRole {
   handedOutAt?: number;
   /** The chat that leads, as its harness names it. */
   chat?: string;
+  /** ds-factory sent the chat a message about this role. */
+  called?: boolean;
 }
 
 /** The chat that called `ds-factory next` last. */
-export interface LeadChat {
+interface LeadChat {
   id?: string;
   at: number;
   full: boolean;
+  /** When it gave the job to a new chat. */
+  moved?: number;
+  /** The command that reaches an OpenCode chat. Claude Code has no such way, so its chat waits with "next --wait". */
+  opencode?: string;
 }
 
 /** After this time the person has probably closed the chat. */
-const LEAD_CHAT_MS = 12 * 3_600_000;
+export const LEAD_CHAT_MS = 12 * 3_600_000;
 /** `next` needs a moment to pick up a new role, so the person is not asked at once. */
 const PICKED_UP_MS = 5000;
+/** A chat that got a message first has to think. */
+const CALLED_MS = 60_000;
 
 const roleFile = (logDir: string, role: string): string => path.join(logDir, `open-${role}.json`);
 const leadFile = (logDir: string): string => path.join(logDir, 'lead-chat.json');
@@ -89,17 +97,24 @@ export function writeLeadChat(logDir: string, chat: LeadChat): void {
   writeFileAtomic(leadFile(logDir), `${JSON.stringify(chat)}\n`);
 }
 
+/** The chat that called last, also when it is full or closed. */
+export const lastChat = (logDir: string): LeadChat | undefined => readJson<LeadChat>(leadFile(logDir));
+
 /** The chat that can go on with this job, if there is one. */
 export function leadChat(logDir: string): LeadChat | undefined {
-  const chat = readJson<LeadChat>(leadFile(logDir));
+  const chat = lastChat(logDir);
   return chat && !chat.full && Date.now() - chat.at < LEAD_CHAT_MS ? chat : undefined;
 }
 
 /** What the person pastes into a new chat, once. The chat gets everything else from the command. */
 export const leadMessage = (jobId: string): string => `Run "npx ds-factory next ${jobId}" and do what it prints.`;
 
+/** The same for a chat that takes over from a full one. */
+export const takeOverMessage = (jobId: string): string => `Read docs/handoff-current.md. Then run "npx ds-factory next ${jobId}" and do what it prints.`;
+
 /** A role waits, and no chat has picked it up: the person has to tell a chat to go on. */
-export function waitsForChat(logDir: string, jobId: string): { message: string; goOn: boolean } | undefined {
-  const waiting = openRoles(logDir).some((r) => r.handedOut === 0 && Date.now() - r.startedAt > PICKED_UP_MS);
-  return waiting ? { message: leadMessage(jobId), goOn: leadChat(logDir) !== undefined } : undefined;
+export function waitsForChat(logDir: string, jobId: string): { message: string; goOn: boolean; full?: boolean } | undefined {
+  const waiting = openRoles(logDir).some((r) => r.handedOut === 0 && Date.now() - r.startedAt > (r.called ? CALLED_MS : PICKED_UP_MS));
+  if (!waiting) return undefined;
+  return lastChat(logDir)?.full ? { message: takeOverMessage(jobId), goOn: false, full: true } : { message: leadMessage(jobId), goOn: leadChat(logDir) !== undefined };
 }

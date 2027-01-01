@@ -10,6 +10,9 @@ import { createWorktree, ensureWorktree, headSha, isAncestor, isGitRepo, repoRoo
 import { listFilesRecursive, sha256File } from './hash.js';
 import { ARTWORK_DIR, artworkFile, artworkOf } from './artwork.js';
 import { DIRECTIONS, directionsTask } from './directions.js';
+import { keepDesign } from './designs.js';
+import { jobReferences } from './references.js';
+import { checkDirectionPages, checkTaskPages, DsDesignerError, dsDesignerProblem, dsDesignerState, PageProblems, usesDsDesigner, type TaskPages } from './dsDesigner.js';
 import {
   MAX_PLAN_CODE_LINES,
   DIRECTION_IDS,
@@ -32,6 +35,7 @@ import { approvedHashLine } from '../prompts.js';
 import { runAgentSpecs, type RuntimeDeps, type RoleSpec } from './runRole.js';
 import { clearProgress, missingPreviews, noteProblem, readProgress, recoverStopped } from './progress.js';
 import { runGate, type GateDeps } from '../quality/gate.js';
+import { chromiumInstalled } from '../quality/browser.js';
 import { deliverJob, ensureDraftPr } from '../delivery/deliver.js';
 import { acquireRunLock, withJobLockAsync } from './lock.js';
 import { writeHandoff } from '../commands/handoff.js';
@@ -63,7 +67,7 @@ export function syncGithubLabels(repoRoot: string, job: Job, prevStage: Stage | 
   const add: string[] = [];
   const remove: string[] = [];
   const has = (s: Stage | undefined, name: string): boolean => s === name;
-  const designStage = (s: Stage | undefined): boolean => s === 'plan-review' || s === 'direction-review' || s === 'design-review';
+  const designStage = (s: Stage | undefined): boolean => s === 'plan-review' || s === 'direction-review' || s === 'design-review' || s === 'final-review';
   if (has(job.stage, 'needs-info') && prevStage !== 'needs-info') add.push(LABEL_NEEDS_INFO);
   if (prevStage === 'needs-info' && job.stage !== 'needs-info') remove.push(LABEL_NEEDS_INFO);
   if (designStage(job.stage) && !designStage(prevStage)) add.push(LABEL_NEEDS_DESIGN);
@@ -137,8 +141,8 @@ interface SingleResult<T> {
   value?: T;
   violation?: string;
   error?: string;
-  /** A limit ended the work, not a mistake of the agent. */
-  stop?: 'usage-limit' | 'token-limit';
+  /** A limit or a broken tool ended the work, not a mistake of the agent. */
+  stop?: 'usage-limit' | 'token-limit' | 'ds-designer' | 'page-problems';
   question?: string;
 }
 
@@ -148,6 +152,9 @@ const MAX_TASK_TOKENS = 3_000_000;
 const MAX_CONVERSATIONS = 10;
 /** How often the critic may send a design back before the person sees it. */
 export const CRITIC_ROUNDS = 2;
+
+/** How often ds-designer may send pages back before the job stops for the person. */
+const PAGE_CORRECTIONS = 2;
 
 /** What one design task has used, over all its corrections. */
 interface Spent {
@@ -177,12 +184,13 @@ async function runSingleWithValidation<T>(
   job: Job,
   spec: RoleSpec,
   deps: EngineDeps,
-  validate: () => T,
+  validate: () => T | Promise<T>,
   log: (line: string) => void,
   spent: Spent = { tokens: 0, conversations: 0 },
 ): Promise<SingleResult<T>> {
   let lastError = '';
   let attempt = 0;
+  let corrections = 0;
   let failed = false;
   const maxTokens = job.config.design.max_tokens ?? MAX_TASK_TOKENS;
   while (attempt < 2) {
@@ -196,11 +204,12 @@ async function runSingleWithValidation<T>(
         question: `Design task ${task} used ${millions(spent.tokens)} tokens and is not finished. Its progress is saved. Do you want to go on? A retry continues where it stopped, with the same limit again.`,
       };
     }
-    if (failed) log(`[${job.id}] retrying ${spec.role} once after failure: ${lastError.split('\n')[0]}`);
+    if (failed) log(`[${job.id}] ${corrections ? `${spec.role} corrects its pages (${corrections} of at most ${PAGE_CORRECTIONS})` : `retrying ${spec.role} once after failure`}: ${lastError.split('\n')[0]}`);
     failed = false;
     log(`[${job.id}] ${modelLine(job, spec.role)}`);
     const batch = await runAgentSpecs(repoRoot, job, [spec], deps);
-    spent.tokens += batch.outcomes[0]?.usage?.tokens ?? 0;
+    // The limit is for runs without a person. In a chat the person sees the work and can stop it.
+    if (resolveRole(job.config, spec.role).mode !== 'session') spent.tokens += batch.outcomes[0]?.usage?.tokens ?? 0;
     spent.conversations += 1;
     for (const note of batch.notes) log(`[${job.id}] ${note}`);
     if (batch.violation) {
@@ -235,15 +244,17 @@ async function runSingleWithValidation<T>(
       if (spec.role === 'builder') job.builderSessionId = outcome.sessionId;
     }
     try {
-      const value = validate();
+      const value = await validate();
       return { ok: true, value };
     } catch (err) {
       lastError = (err as Error).message;
+      if (err instanceof DsDesignerError) return { ok: false, stop: 'ds-designer', error: lastError };
       spec.refused = lastError;
       spec.fix = true;
       if (task) noteProblem(jobDir(repoRoot, job.id), task, lastError);
-      attempt += 1;
       failed = true;
+      if (!(err instanceof PageProblems)) attempt += 1;
+      else if (++corrections > PAGE_CORRECTIONS) return { ok: false, stop: 'page-problems', error: lastError };
     }
   }
   return { ok: false, error: lastError || `${spec.role} failed` };
@@ -253,8 +264,8 @@ function worktreeAbs(repoRoot: string, job: Job): string {
   return path.resolve(repoRoot, job.worktree);
 }
 
-function planTasksOf(jobDirAbs: string): PlanTask[] {
-  return parsePlan(fs.readFileSync(path.join(jobDirAbs, 'plan.md'), 'utf8'));
+function planTasksOf(jobDirAbs: string, job: Job): PlanTask[] {
+  return parsePlan(fs.readFileSync(path.join(jobDirAbs, 'plan.md'), 'utf8'), usesDsDesigner(job));
 }
 
 async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
@@ -349,7 +360,36 @@ async function handleIntake(repoRoot: string, job: Job, deps: EngineDeps, log: (
   }
 }
 
+/** Before an agent works, because without ds-designer its work could not be checked. */
+function stopWithoutDsDesigner(repoRoot: string, job: Job): boolean {
+  const problem = usesDsDesigner(job) ? dsDesignerProblem(dsDesignerState()) : undefined;
+  if (problem) escalate(repoRoot, job, 'ds-designer', { error: problem, resumeStage: job.stage });
+  return problem !== undefined;
+}
+
+/** Before an agent works, because without pictures of the finished app nobody can compare it with the design. */
+function stopWithoutPictures(repoRoot: string, job: Job, deps: EngineDeps): boolean {
+  if (!usesDsDesigner(job)) return false;
+  if (job.config.project.dev === undefined) {
+    // The person may have added it since this job was created.
+    const { project } = loadConfig(repoRoot);
+    if (project.dev === undefined) {
+      escalate(repoRoot, job, 'no-start-command', {
+        error: 'project.dev is missing in .ds-factory/config.yaml',
+        question: 'How is this app started? Without that, nobody can compare the finished app with the design. In .ds-factory/config.yaml, under "project", add for example:  dev: { command: "npm run dev -- --port {port}", url: "http://127.0.0.1:{port}" }  If the app cannot be opened in a browser, write  dev: false  instead. Then try again.',
+        resumeStage: job.stage,
+      });
+      return true;
+    }
+    job.config.project = project;
+  }
+  const browser = job.config.project.dev && !gateDepsOf(deps).browserRunner ? chromiumInstalled() : undefined;
+  if (browser && !browser.ok) escalate(repoRoot, job, 'browser-unavailable', { error: browser.detail, resumeStage: job.stage });
+  return browser?.ok === false;
+}
+
 async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  if (stopWithoutDsDesigner(repoRoot, job) || stopWithoutPictures(repoRoot, job, deps)) return;
   const dir = jobDir(repoRoot, job.id);
   const res = await runSingleWithValidation<PlanTask[]>(
     repoRoot,
@@ -363,16 +403,19 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
       if (code > MAX_PLAN_CODE_LINES) {
         throw new Error(`plan.md contains ${code} lines of code; at most ${MAX_PLAN_CODE_LINES} are allowed. Describe the work and leave the code to the builder`);
       }
-      const tasks = parsePlan(md);
+      const tasks = parsePlan(md, usesDsDesigner(job));
       const noTool = jobType(job) === 'design' ? tasks.find((t) => !t.tool) : undefined;
       if (noTool) throw new Error(`task ${noTool.id} missing tool`);
+      if (usesDsDesigner(job) && job.config.project.dev && !tasks.some((t) => t.app_routes.length > 0)) {
+        throw new Error('no task has app_routes. Name the path where the finished app shows each page, because it is compared with the design there');
+      }
       if (jobType(job) === 'design') {
         const references = path.join(repoRoot, REFERENCES_REL);
         parseIcons(md);
         parseEffect(md);
         const lost = parseArtwork(md).find((a) => a.file && !artworkFile(repoRoot, dir, a));
         if (lost) throw new Error(`artwork ${lost.name}: docs/references/${lost.file} is not a PNG, JPG or WebP picture. Leave "file" out when there is no such picture`);
-        const silent = missingReferenceNotes(md, listFilesRecursive(references));
+        const silent = missingReferenceNotes(md, jobReferences(listFilesRecursive(references), job.references));
         if (silent.length > 0) throw new Error(`"## References" in plan.md says nothing about: ${silent.join(', ')}`);
       }
       return tasks;
@@ -399,6 +442,17 @@ async function handlePlan(repoRoot: string, job: Job, deps: EngineDeps, log: (li
 /** Pictures that nobody added yet may be made by the designer, but only in its first run. */
 function missingArtwork(repoRoot: string, dir: string): string[] {
   return artworkOf(repoRoot, dir).filter((a) => !a.path).map((a) => `${ARTWORK_DIR}/${a.name}.*`);
+}
+
+/**
+ * Files that the designer may write. With ds-designer these are all files of its task, but not those of ds-factory and of
+ * the person there. Its own checks leave pictures in design/.check/.
+ */
+function designerScope(repoRoot: string, dir: string, job: Job, id: string, first: boolean): string[] {
+  const rel = `design/${id}`;
+  if (usesDsDesigner(job)) return [`${rel}/**`, 'design/.check/**', ...['approval.json', 'feedback-*.md', 'critique-*.md'].map((name) => `!${rel}/${name}`)];
+  // Pencil keeps the editable design in a .pen file, which the config notes ask to save here.
+  return [`${rel}/notes.md`, `${rel}/previews/**`, `${rel}/*.pen`, ...(first ? missingArtwork(repoRoot, dir) : [])];
 }
 
 /** The notes and pictures of a design task, or of the three directions. */
@@ -429,7 +483,6 @@ export function needsDirections(job: Job, dir: string): boolean {
 
 async function handleDirections(repoRoot: string, job: Job, tasks: PlanTask[], deps: EngineDeps, log: (line: string) => void): Promise<void> {
   const dir = jobDir(repoRoot, job.id);
-  const rel = `design/${DIRECTIONS}`;
   if (recoverStopped(dir, DIRECTIONS)) log(`[${job.id}] ds-factory was stopped while the directions were made; the designer goes on from there`);
   if (!readProgress(dir, DIRECTIONS)) clearProgress(dir, DIRECTIONS);
   const res = await runSingleWithValidation<Direction[]>(
@@ -437,13 +490,14 @@ async function handleDirections(repoRoot: string, job: Job, tasks: PlanTask[], d
     job,
     {
       role: 'designer',
-      allowed: [`${rel}/notes.md`, `${rel}/previews/**`, `${rel}/*.pen`, ...missingArtwork(repoRoot, dir)],
-      task: directionsTask(tasks[0]),
+      allowed: designerScope(repoRoot, dir, job, DIRECTIONS, true),
+      task: directionsTask(tasks[0], usesDsDesigner(job)),
       tasks,
       outputHint: path.join(dir, 'design', DIRECTIONS, 'notes.md'),
     },
     deps,
-    () => {
+    async () => {
+      if (usesDsDesigner(job)) await checkDirectionPages(dir, tasks);
       const directions = parseDirections(checkDesignFiles(dir, DIRECTIONS));
       const shown = new Set(fs.readdirSync(path.join(dir, 'design', DIRECTIONS, 'previews')).map((f) => path.parse(f).name));
       const unseen = DIRECTION_IDS.filter((id) => !shown.has(id));
@@ -470,7 +524,7 @@ async function runCritic(repoRoot: string, job: Job, task: PlanTask, tasks: Plan
   return runSingleWithValidation(
     repoRoot,
     job,
-    { role: 'reviewer-design', allowed: [rel], task, tasks, outputHint: file },
+    { role: 'reviewer-design', allowed: [rel], task, tasks, outputHint: file, ...(job.critic?.hints ? { hints: job.critic.hints } : {}) },
     deps,
     () => {
       const md = fs.readFileSync(file, 'utf8');
@@ -482,10 +536,11 @@ async function runCritic(repoRoot: string, job: Job, task: PlanTask, tasks: Plan
 }
 
 async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
+  if (stopWithoutDsDesigner(repoRoot, job) || stopWithoutPictures(repoRoot, job, deps)) return;
   const dir = jobDir(repoRoot, job.id);
   let tasks: PlanTask[];
   try {
-    tasks = planTasksOf(dir);
+    tasks = planTasksOf(dir, job);
   } catch (err) {
     return escalate(repoRoot, job, 'plan-invalid', { error: (err as Error).message });
   }
@@ -507,6 +562,9 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
     if (critic.next === 'designer') {
       const res = await runDesigner(repoRoot, job, task, tasks, deps, log, spent);
       if (!res.ok) return escalateRun(repoRoot, job, res, 'design');
+      if (res.value?.hints.length) critic.hints = res.value.hints;
+      else delete critic.hints;
+      job.missingPhotos = { ...job.missingPhotos, [task.id]: res.value?.missing ?? [] };
       critic.next = critic.sent < maxRounds ? 'critic' : 'human';
     } else {
       log(`[${job.id}] the critic looks at ${task.id}`);
@@ -543,30 +601,30 @@ async function handleDesign(repoRoot: string, job: Job, deps: EngineDeps, log: (
   );
 }
 
-/** One version of a design task: the first one, or the corrections that the critic asked for. */
-async function runDesigner(repoRoot: string, job: Job, task: PlanTask, tasks: PlanTask[], deps: EngineDeps, log: (line: string) => void, spent: Spent): Promise<SingleResult<true>> {
+/** One version of a design task: the first one, or the corrections that the critic asked for. Returns the hints for the critic. */
+async function runDesigner(repoRoot: string, job: Job, task: PlanTask, tasks: PlanTask[], deps: EngineDeps, log: (line: string) => void, spent: Spent): Promise<SingleResult<TaskPages>> {
   const dir = jobDir(repoRoot, job.id);
   const taskDir = path.join(dir, 'design', task.id);
   const critique = job.critic?.sent ? path.join(dir, critiqueRel(task.id, job.critic.sent)) : '';
   if (recoverStopped(dir, task.id)) log(`[${job.id}] ds-factory was stopped during ${task.id}; the designer goes on from there`);
   // Without a note this is a new design or a revision, where older pictures would be wrong.
   if (!readProgress(dir, task.id)) clearProgress(dir, task.id);
-  const res = await runSingleWithValidation<true>(
+  const res = await runSingleWithValidation<TaskPages>(
     repoRoot,
     job,
     {
       role: 'designer',
-      // Pencil keeps the editable design in a .pen file, which the config notes ask to save here.
-      allowed: [`design/${task.id}/notes.md`, `design/${task.id}/previews/**`, `design/${task.id}/*.pen`, ...(job.direction || job.taskIndex > 0 ? [] : missingArtwork(repoRoot, dir))],
+      allowed: designerScope(repoRoot, dir, job, task.id, !job.direction && job.taskIndex === 0),
       task,
       tasks,
       outputHint: path.join(taskDir, 'notes.md'),
       ...(critique && fs.existsSync(critique) ? { critique: fs.readFileSync(critique, 'utf8').trim() } : {}),
     },
     deps,
-    () => {
+    async () => {
+      const found = usesDsDesigner(job) ? await checkTaskPages(dir, task) : { hints: [], missing: [] };
       checkDesignFiles(dir, task.id);
-      return true;
+      return found;
     },
     log,
     spent,
@@ -651,6 +709,10 @@ async function handleGate(repoRoot: string, job: Job, deps: EngineDeps, log: (li
     transition(repoRoot, job, 'review');
     return;
   }
+  // Everything else passed, and no builder can install a browser.
+  if (report.reasons.every((r) => r.startsWith('browser-unavailable:'))) {
+    return escalate(repoRoot, job, 'browser-unavailable', { error: report.reasons.join('; '), resumeStage: 'gate' });
+  }
   const maxRounds = job.config.max_rounds;
   if (job.round >= maxRounds) {
     return escalate(repoRoot, job, 'max-rounds', {
@@ -697,7 +759,7 @@ async function handleReview(repoRoot: string, job: Job, deps: EngineDeps, log: (
   if (backToGateIfMoved(repoRoot, job, log)) return;
   const dir = jobDir(repoRoot, job.id);
   const round = job.round;
-  const tasks = planTasksOf(dir);
+  const tasks = planTasksOf(dir, job);
   const reviewers: ReviewerDef[] = [{ key: 'code', role: 'reviewer-code', rel: `round-${round}/review-code.md` }];
   // A design job always has a human-approved design to compare with. A develop job can only be checked for
   // unwanted visual changes, which needs the screenshots of the gate. Neither depends on what intake reported.
@@ -800,7 +862,7 @@ async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: 
   const res = await runSingleWithValidation<{ decision: 'APPROVE' | 'ESCALATE'; question?: string }>(
     repoRoot,
     job,
-    { role: 'approver', allowed: ['decision.md'], tasks: planTasksOf(dir), outputHint: path.join(dir, 'decision.md') },
+    { role: 'approver', allowed: ['decision.md'], tasks: planTasksOf(dir, job), outputHint: path.join(dir, 'decision.md') },
     deps,
     () => {
       const md = fs.readFileSync(path.join(dir, 'decision.md'), 'utf8');
@@ -813,7 +875,10 @@ async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: 
     return escalateRun(repoRoot, job, res, 'approve');
   }
   if (res.value.decision === 'APPROVE') {
-    transition(repoRoot, job, 'delivering');
+    // The person approved a design, and has not seen yet what became of it.
+    const look = jobType(job) === 'design' && job.config.design.final_look !== false;
+    transition(repoRoot, job, look ? 'final-review' : 'delivering');
+    if (look) ghComment(repoRoot, job, `ds-factory: the finished work passed all checks. A human looks at it once more before it is delivered.\n\nApprove locally: \`ds-factory approve ${job.id}\` or request changes: \`ds-factory request-changes ${job.id} -m "..."\``);
     return;
   }
   escalate(repoRoot, job, 'approver-escalated', {
@@ -821,9 +886,16 @@ async function handleApprove(repoRoot: string, job: Job, deps: EngineDeps, log: 
   });
 }
 
-async function handleDelivering(repoRoot: string, job: Job, deps: EngineDeps, _log: (line: string) => void): Promise<void> {
+async function handleDelivering(repoRoot: string, job: Job, deps: EngineDeps, log: (line: string) => void): Promise<void> {
   const result = await deliverJob(repoRoot, job, { gateDeps: gateDepsOf(deps) });
   if (result.ok) {
+    if (usesDsDesigner(job)) {
+      try {
+        job.keptDesign = keepDesign(repoRoot, job.id, jobDir(repoRoot, job.id));
+      } catch (err) {
+        log(`[${job.id}] the approved design could not be copied to docs/designs: ${(err as Error).message}`);
+      }
+    }
     transition(repoRoot, job, 'done');
     ghComment(
       repoRoot,

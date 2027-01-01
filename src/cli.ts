@@ -20,12 +20,13 @@ import {
   addArtwork,
   requestChanges,
   retryJob,
+  stopJob,
 } from './commands/actions.js';
 import { startDashboard } from './dashboard/server.js';
 import { writeHandoff } from './commands/handoff.js';
 import { nextStep } from './commands/next.js';
+import { addChatNote } from './core/messages.js';
 import { stageHint } from './core/stageHint.js';
-import { migrateLayout } from './commands/migrate-layout.js';
 import { artworkOf, lookOf } from './core/artwork.js';
 import { iconTitle } from './core/icons.js';
 import { criticText, DIRECTIONS } from './core/directions.js';
@@ -44,7 +45,8 @@ Usage:
   ds-factory doctor
   ds-factory brief <file> [--title <title>] [--type design|develop]
   ds-factory run [job|issue]
-  ds-factory next [job]               (for the chat that leads the job: says what to do now)
+  ds-factory next [job] [--wait] [--new-chat]   (for the chat that leads the job: says what to do now; --wait: after the person decided; --new-chat: gives the job to a new chat)
+  ds-factory note <job> -m "..."      (keeps what you said in the chat, for the planner and for new chats)
   ds-factory status [job] [--json]
   ds-factory approve <job> [--pick A|B|C] [--note "..."]
   ds-factory artwork <job> [<name> <picture file>]
@@ -52,17 +54,18 @@ Usage:
   ds-factory feedback <job> -m "..."
   ds-factory redesign <job> -m "..." [--type design|develop]
   ds-factory retry <job>
+  ds-factory stop <job>               (ends the agents that work on it now; retry goes on)
   ds-factory reject <job> -m "..."
   ds-factory reply <job> -m "..."
   ds-factory handoff [job] [--note "..."]
   ds-factory prompt [job]
-  ds-factory migrate-layout
   ds-factory dashboard [--port 4317]
 
 Human checkpoints:
   Approve the plan at plan-review, then approve each design task at design-review.
   For a new look you first pick one of three rough directions at direction-review.
-  The last task approval is design sign-off. Approvals work only through this CLI
+  The last task approval is design sign-off. At final-review you see the finished app
+  and approve it once more before it is delivered (design jobs). Approvals work only through this CLI
   or the local dashboard, never through GitHub comments.
 
 Job types:
@@ -90,7 +93,7 @@ Full guide: see the package README.md.
 `;
 
 /** Refused when DS_FACTORY_AGENT is set (see agentEnv). A guard rail, not a sandbox. */
-const HUMAN_COMMANDS = new Set(['init', 'approve', 'artwork', 'request-changes', 'feedback', 'redesign', 'retry', 'reject', 'reply', 'dashboard']);
+const HUMAN_COMMANDS = new Set(['init', 'approve', 'artwork', 'request-changes', 'feedback', 'redesign', 'retry', 'stop', 'reject', 'reply', 'dashboard']);
 
 interface ParsedArgs {
   positionals: string[];
@@ -208,13 +211,14 @@ function printStatus(repoRoot: string, job: Job): string[] {
     lines.push(`  design task index: ${job.taskIndex + 1}  approved tasks: ${approved.length ? approved.join(', ') : 'none'}`);
   }
   if (job.direction) lines.push(`  direction: ${job.direction.id} (${job.direction.name})`);
-  if (['plan-review', 'direction-review', 'design-review'].includes(job.stage)) for (const line of artworkLines(repoRoot, job)) lines.push(`  picture: ${line}`);
+  if (['plan-review', 'direction-review', 'design-review', 'final-review'].includes(job.stage)) for (const line of artworkLines(repoRoot, job)) lines.push(`  picture: ${line}`);
   if (job.stage === 'plan-review') {
     const look = lookOf(path.join(repoRoot, JOBS_REL, job.id));
     if (look.icons) lines.push(`  icons: ${iconTitle(look.icons)}`);
     if (look.effect) lines.push(`  effect: ${look.effect.where} - ${look.effect.looks}`);
   }
   if (job.stage === 'design-review' && job.critic) lines.push(`  critic: ${criticText(job.critic)}`);
+  if (job.decisions?.length) lines.push(`  approved: ${job.decisions.map((d) => `${d.what} (${d.via})`).join(', ')}`);
   if (job.planHash) lines.push(`  plan hash: ${job.planHash.slice(0, 16)}…`);
   if (job.designHash) lines.push(`  design hash: ${job.designHash.slice(0, 16)}…`);
   if (job.prUrl) lines.push(`  PR: ${job.prUrl}`);
@@ -225,7 +229,8 @@ function printStatus(repoRoot: string, job: Job): string[] {
   if (job.metrics.length) {
     const seconds = Math.round(job.metrics.reduce((a, m) => a + m.seconds, 0));
     const cost = job.metrics.reduce((a, m) => a + (m.costUsd ?? 0), 0);
-    lines.push(`  agent calls: ${job.metrics.length}  total time: ${seconds}s${cost > 0 ? `  reported cost: $${cost.toFixed(4)}` : ''}`);
+    const tokens = job.metrics.reduce((a, m) => a + (m.tokens ?? 0), 0);
+    lines.push(`  agent calls: ${job.metrics.length}  total time: ${seconds}s${tokens > 0 ? `  tokens: ${tokens.toLocaleString('en-US')}` : ''}${cost > 0 ? `  reported cost: $${cost.toFixed(4)}` : ''}`);
   }
   lines.push('  hints:');
   for (const hint of stageHint(job)) lines.push(`    - ${hint}`);
@@ -292,6 +297,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         const title = parsed.flags['--title'];
         const job = createBriefJob(process.cwd(), file, typeof title === 'string' ? title : undefined, typeFlag(parsed));
         io.out(`Created job ${job.id} — ${job.title} (delivery: ${job.deliveryMode})`);
+        if (job.references) io.out(`References: docs/references/${job.references}/ and the shared ones`);
         io.out(`Next: ds-factory run ${job.id}`);
         return 0;
       }
@@ -315,7 +321,8 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         return 0;
       }
       case 'next': {
-        for (const line of await nextStep(process.cwd(), parseArgs(rest, new Set()).positionals[0])) io.out(line);
+        const parsed = parseArgs(rest, new Set());
+        for (const line of await nextStep(process.cwd(), parsed.positionals[0], { wait: parsed.flags['--wait'] === true, newChat: parsed.flags['--new-chat'] === true })) io.out(line);
         return 0;
       }
       case 'status': {
@@ -402,6 +409,10 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         io.out(res.message);
         return 0;
       }
+      case 'stop': {
+        io.out((await stopJob(process.cwd(), requirePositional(parseArgs(rest, new Set()), 0, 'job id'))).message);
+        return 0;
+      }
       case 'reject': {
         const parsed = parseArgs(rest, new Set(['--message']));
         const query = requirePositional(parsed, 0, 'job id');
@@ -416,6 +427,15 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         io.out(res.message);
         return 0;
       }
+      case 'note': {
+        const parsed = parseArgs(rest, new Set(['--message']));
+        const root = repoRootOf(process.cwd());
+        const job = resolveJob(root, requirePositional(parsed, 0, 'job id'));
+        addChatNote(root, job.id, requireMessage(parsed));
+        writeHandoff(root, job.id);
+        io.out(`Saved for ${job.id}.${['intake', 'needs-info', 'plan'].includes(job.stage) ? ' The planner reads it.' : ' New chats read it. The plan is made already, so to change the work the person asks for changes or gives feedback.'}`);
+        return 0;
+      }
       case 'handoff': {
         const parsed = parseArgs(rest, new Set(['--message', '--note']));
         const jobRef = parsed.positionals[0];
@@ -426,15 +446,6 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         io.out(`Handoff written: ${res.path}`);
         if (res.jobId) io.out(`Job: ${res.jobId}`);
         io.out('Next session: read docs/handoff-current.md and continue from "Next".');
-        return 0;
-      }
-      case 'migrate-layout': {
-        const res = migrateLayout(process.cwd());
-        io.out(`Migrated layout in ${res.repoRoot}`);
-        for (const m of res.moves) io.out(`  ${m.moved ? 'moved' : 'skip'}: ${m.from} -> ${m.to}${m.skipped ? ` (${m.skipped})` : ''}`);
-        if (!res.moves.length) io.out('  nothing to move');
-        io.out(`  gitignore updated: ${res.gitignoreUpdated ? 'yes' : 'no'}`);
-        io.out(`  job worktree paths updated: ${res.jobWorktreesUpdated}`);
         return 0;
       }
       case 'prompt': {
@@ -453,7 +464,7 @@ export async function runCli(argv: string[], ioArg: Partial<CliIO> = {}, cliOpts
         const next: string[] = [];
         if (job.stage === 'plan-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
         else if (job.stage === 'direction-review') next.push(`ds-factory approve ${job.id} --pick A`, `ds-factory request-changes ${job.id} -m "..."`);
-        else if (job.stage === 'design-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
+        else if (job.stage === 'design-review' || job.stage === 'final-review') next.push(`ds-factory approve ${job.id}`, `ds-factory request-changes ${job.id} -m "..."`);
         else if (job.stage === 'needs-info') next.push(`ds-factory reply ${job.id} -m "..."`);
         else if (job.stage === 'needs-human') next.push(`ds-factory retry ${job.id}`, `ds-factory feedback ${job.id} -m "..."`);
         else if (job.stage !== 'done' && job.stage !== 'rejected') next.push(`ds-factory run ${job.id}`);

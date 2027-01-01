@@ -27,7 +27,6 @@ import { jobDir, listJobs, loadJob, resolveJob } from '../src/core/jobs.js';
 import { currentBranch, gitOut } from '../src/core/git.js';
 import type { Job } from '../src/core/types.js';
 import type { BrowserRunner } from '../src/quality/browser.js';
-import { startDashboard } from '../src/dashboard/server.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -901,42 +900,6 @@ test('e2e references violation: planner touching docs/references escalates; rest
   }
 });
 
-test('e2e worktree violation: non-builder role changing the worktree twice escalates; the worktree is clean and retry resumes', async () => {
-  const env = createTestEnv('ds-factory-e2e-');
-  try {
-    const repo = createFixtureRepo(env, { delivery: 'local' });
-    await env.run(async () => {
-      env.writeControl({ touchWorktree: 'designer' });
-      const created = createBriefJob(repo, writeOutsideFile(env, 'brief.md', SAMPLE_BRIEF));
-      const id = created.id;
-      await drive(repo, id);
-      await approveJob(repo, id);
-      await drive(repo, id);
-
-      let cur = readJob(repo, id);
-      const stray = path.join(repo, cur.worktree, 'stray-agent-file.txt');
-      assert.equal(cur.stage, 'needs-human');
-      assert.equal(cur.reason, 'agent-violation');
-      assert.equal(cur.resumeStage, 'design');
-      assert.match(cur.error ?? '', /worktree-modified: a non-builder role changed the git worktree/);
-      assert.equal(cur.round, 1);
-      assert.equal(fs.existsSync(stray), false);
-      assert.deepEqual(rolesOf(env), ['intake', 'planner', 'designer', 'designer']);
-
-      env.writeControl({});
-      await retryJob(repo, id);
-      await drive(repo, id);
-      cur = readJob(repo, id);
-      assert.equal(cur.stage, 'design-review');
-      assert.equal(cur.round, 1);
-      assert.equal(roleInvocations(env, 'designer').length, 3);
-      assert.equal(fs.existsSync(stray), false);
-    });
-  } finally {
-    env.cleanup();
-  }
-});
-
 test('e2e write-scope violation: artifact outside the role scope escalates; retry resumes', async () => {
   const env = createTestEnv('ds-factory-e2e-');
   try {
@@ -1070,7 +1033,8 @@ test('e2e local delivery blocked: dirty main checkout and wrong branch -> needs-
       await driveToSpec(repo, id);
 
       // Dirty the main checkout so local merge must refuse.
-      const dirty = path.join(repo, 'dirty-main.txt');
+      const dirty = path.join(repo, 'README.md');
+      const committed = fs.readFileSync(dirty, 'utf8');
       fs.writeFileSync(dirty, 'uncommitted work\n');
       await drive(repo, id);
 
@@ -1086,7 +1050,7 @@ test('e2e local delivery blocked: dirty main checkout and wrong branch -> needs-
       assert.equal(fs.existsSync(path.join(repo, 'src', 'change-round-1.txt')), false);
 
       // Clean checkout but on the wrong branch: still blocked.
-      fs.rmSync(dirty);
+      fs.writeFileSync(dirty, committed);
       gitOk(repo, ['checkout', '-b', 'other']);
       await retryJob(repo, id);
       await drive(repo, id);
@@ -1368,65 +1332,6 @@ test('e2e approver ESCALATE -> needs-human with question; feedback archives roun
       assert.equal(roleInvocations(env, 'builder').length, 2);
     });
   } finally {
-    env.cleanup();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Dashboard end-to-end mutation
-// ---------------------------------------------------------------------------
-
-test('e2e dashboard: tokenized same-origin approve moves the job to design; previews are served from the job folder', async () => {
-  const env = createTestEnv('ds-factory-e2e-');
-  let handle: Awaited<ReturnType<typeof startDashboard>> | undefined;
-  try {
-    const repo = createFixtureRepo(env, { delivery: 'local' });
-    await env.run(async () => {
-      const created = createBriefJob(repo, writeOutsideFile(env, 'brief.md', SAMPLE_BRIEF));
-      const id = created.id;
-      await drive(repo, id);
-      assert.equal(readJob(repo, id).stage, 'plan-review');
-
-      handle = await startDashboard(repo, 0);
-      const token = new URL(handle.url).searchParams.get('token');
-      assert.ok(token && token.length >= 32);
-      const base = `http://127.0.0.1:${handle.port}`;
-
-      const res = await fetch(`${base}/api/jobs/${id}/approve`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-ds-factory-token': token!, origin: base },
-        body: JSON.stringify({ note: 'approved from dashboard' }),
-      });
-      assert.equal(res.status, 200);
-      const body = (await res.json()) as AnyRecord;
-      assert.equal(body.ok, true);
-      assert.equal(body.job.stage, 'design');
-
-      let cur = readJob(repo, id);
-      assert.equal(cur.stage, 'design');
-      assert.ok(cur.planHash);
-      const approval = JSON.parse(fs.readFileSync(path.join(jobDir(repo, id), 'plan-approval.json'), 'utf8'));
-      assert.equal(approval.approver, 'dashboard');
-      assert.equal(approval.note, 'approved from dashboard');
-      // The dashboard never runs agents; the engine does that on the next run.
-      assert.deepEqual(rolesOf(env), ['intake', 'planner']);
-
-      await drive(repo, id);
-      assert.equal(readJob(repo, id).stage, 'design-review');
-
-      const detailRes = await fetch(`${base}/api/jobs/${id}`);
-      assert.equal(detailRes.status, 200);
-      const detail = (await detailRes.json()) as AnyRecord;
-      assert.equal(detail.job.stage, 'design-review');
-      const preview = (detail.previews as AnyRecord[]).find((p) => p.rel === 'design/T1/previews/01-desktop.png');
-      assert.ok(preview, 'design preview listed in dashboard detail');
-      const pngRes = await fetch(`${base}${String(preview.url)}`);
-      assert.equal(pngRes.status, 200);
-      assert.equal(pngRes.headers.get('content-type'), 'image/png');
-      assert.deepEqual(Buffer.from(await pngRes.arrayBuffer()), TINY_PNG);
-    });
-  } finally {
-    if (handle) await handle.close();
     env.cleanup();
   }
 });

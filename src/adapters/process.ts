@@ -71,15 +71,18 @@ function spawnWindowsShell(line: string, opts: { cwd: string; env: NodeJS.Proces
   });
 }
 
-export function killTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid) return;
+export const killTree = (child: ChildProcess): void => {
+  if (child.pid) killPid(child.pid, child);
+};
+
+/** Ends a process and everything that it started. */
+export function killPid(pid: number, child?: ChildProcess): void {
   if (process.platform === 'win32') {
     try {
       spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     } catch {
       try {
-        child.kill();
+        child?.kill();
       } catch {
         /* ignore */
       }
@@ -89,12 +92,19 @@ export function killTree(child: ChildProcess): void {
       process.kill(-pid, 'SIGKILL');
     } catch {
       try {
-        child.kill('SIGKILL');
+        process.kill(pid, 'SIGKILL');
       } catch {
         /* ignore */
       }
     }
   }
+}
+
+/** Starts a command that runs until its stdin is closed. The caller reads its output and ends it. */
+export function openCommand(command: string, args: string[], cwd: string): ChildProcess {
+  const env = agentEnv(cwd);
+  if (process.platform === 'win32') return spawnWindowsShell([command, ...args.map(quoteWinArg)].join(' '), { cwd, env });
+  return spawn(command, args, { cwd, env, detached: true });
 }
 
 const KILL_GRACE_MS = 2000;

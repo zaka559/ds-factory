@@ -1,11 +1,23 @@
+import { usesDsDesigner } from './dsDesigner.js';
 import type { Job } from './types.js';
+
+/** Photos that the design, and so the finished app, shows only as a placeholder. */
+export function missingPhotos(job: Job): string[] {
+  const all = Object.entries(job.missingPhotos ?? {});
+  if (job.stage === 'design-review') return all.find(([task]) => task === `T${job.taskIndex + 1}`)?.[1] ?? [];
+  // The builder uses a picture that the person added after the design was finished.
+  return [...new Set(all.flatMap(([, names]) => names))].filter((name) => !job.ownArtwork?.includes(name.split(' (')[0]));
+}
 
 /** What the person can do now. */
 export function stageHint(job: Job): string[] {
   const lines: string[] = [];
+  const photos = ['design-review', 'final-review', 'done'].includes(job.stage) ? missingPhotos(job) : [];
+  if (photos.length) lines.push(`Photos still missing (a placeholder is shown): ${photos.join(', ')}`);
   switch (job.stage) {
     case 'direction-review':
       lines.push(`Compare the three directions: .ds-factory/jobs/${job.id}/design/directions/`);
+      if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design/directions"  OR  "Open live" in the dashboard`);
       lines.push(`Next: ds-factory approve ${job.id} --pick A  (or B, C)  OR  ds-factory request-changes ${job.id} -m "..."`);
       break;
     case 'plan-review':
@@ -14,7 +26,12 @@ export function stageHint(job: Job): string[] {
       break;
     case 'design-review':
       lines.push(`Review design for current task ${job.taskIndex + 1}: .ds-factory/jobs/${job.id}/design/`);
+      if (usesDsDesigner(job)) lines.push(`See the real pages: ds-designer serve ".ds-factory/jobs/${job.id}/design"  OR  "Open live" in the dashboard`);
       lines.push(`Next: ds-factory approve ${job.id}  OR  ds-factory request-changes ${job.id} -m "..."`);
+      break;
+    case 'final-review':
+      lines.push(`Look at the finished app before it is delivered: ${job.config.project.dev ? `.ds-factory/jobs/${job.id}/round-${job.round}/shots/` : job.worktree}`);
+      lines.push(`Next: ds-factory approve ${job.id}  (delivers it)  OR  ds-factory request-changes ${job.id} -m "..."  (back to the builder)`);
       break;
     case 'needs-info':
       if (job.source === 'local') lines.push(`Next: ds-factory reply ${job.id} -m "..."`);
@@ -32,6 +49,7 @@ export function stageHint(job: Job): string[] {
       break;
     case 'done':
       lines.push(`Delivered.${job.prUrl ? ` PR: ${job.prUrl}` : ''}`);
+      if (job.keptDesign) lines.push(`The approved design is in ${job.keptDesign}/, and later jobs go on with its look. Commit it to keep it with the project.`);
       break;
     default:
       lines.push(`Run "ds-factory run ${job.id}" to continue.`);

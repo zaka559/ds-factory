@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sha256File } from './hash.js';
+import { CHAT_NOTES } from './messages.js';
 
 const EXCLUDED_TOP = new Set(['logs', 'skills', 'archive']);
+/** The person saves pictures here from the live view, also while agents work. */
+const EXPORTS = new Set(['design/export', 'design/directions/export']);
 
 /**
  * Snapshot the artifact files an agent could touch. job.json, locks, logs and the
@@ -15,12 +18,12 @@ export function snapshotArtifacts(jobDir: string): Record<string, string> {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (!prefix && EXCLUDED_TOP.has(entry.name)) continue;
-      if (!prefix && (entry.name === 'job.json' || entry.name.startsWith('.lock') || entry.name.endsWith('.tmp'))) continue;
+      if (!prefix && (entry.name === 'job.json' || entry.name === CHAT_NOTES || entry.name.startsWith('.lock') || entry.name.endsWith('.tmp'))) continue;
       const abs = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) {
         files[rel] = `symlink:${fs.readlinkSync(abs)}`;
       } else if (entry.isDirectory()) {
-        walk(abs, rel);
+        if (!EXPORTS.has(rel)) walk(abs, rel);
       } else if (entry.isFile()) {
         files[rel] = sha256File(abs);
       }
@@ -76,6 +79,8 @@ export function matchScope(rel: string, pattern: string): boolean {
   return re.test(norm);
 }
 
+/** A pattern that starts with "!" takes files out again, like the last rule of an agent's own permissions. */
 export function outsideScope(changed: string[], allowed: string[]): string[] {
-  return changed.filter((rel) => !allowed.some((pattern) => matchScope(rel, pattern)));
+  const not = allowed.filter((p) => p.startsWith('!')).map((p) => p.slice(1));
+  return changed.filter((rel) => !allowed.some((pattern) => matchScope(rel, pattern)) || not.some((pattern) => matchScope(rel, pattern)));
 }

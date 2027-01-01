@@ -23,7 +23,7 @@ export function parseClaudeOutput(stdout: string): AgentResult {
       typeof usage?.total_tokens === 'number'
         ? (usage.total_tokens as number)
         : typeof usage?.input_tokens === 'number' || typeof usage?.output_tokens === 'number'
-          ? Number(usage?.input_tokens ?? 0) + Number(usage?.output_tokens ?? 0)
+          ? [usage?.input_tokens, usage?.output_tokens, usage?.cache_read_input_tokens, usage?.cache_creation_input_tokens].reduce<number>((sum, n) => sum + Number(n ?? 0), 0)
           : undefined;
     const cost = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : undefined;
     if (tokens !== undefined || cost !== undefined) {

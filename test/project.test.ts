@@ -13,7 +13,6 @@ import type { Job, PlanTask } from '../src/core/types.js';
 import { createJob, jobDir, listJobs, loadJob, resolveJob, saveJob } from '../src/core/jobs.js';
 import {
   branchExists,
-  commitAll,
   createWorktree,
   currentBranch,
   detectBaseBranch,
@@ -41,6 +40,7 @@ import {
 import { ensureDraftPr } from '../src/delivery/deliver.js';
 import { startDashboard } from '../src/dashboard/server.js';
 import {
+  commitAll,
   createFixtureRepo,
   createTestEnv,
   gitOk,
@@ -145,8 +145,8 @@ test('init --new: preset config, references, gitignore, initial commit; rerun ke
       const config = loadConfig(dir);
       assert.deepEqual(config.project.setup, ['npm install']);
       assert.deepEqual(config.project.checks, ['npm run lint', 'npm run build']);
-      assert.equal(config.project.dev?.command, 'npm run dev -- --port {port}');
-      assert.equal(config.project.dev?.url, 'http://127.0.0.1:{port}');
+      assert.equal((config.project.dev || undefined)?.command, 'npm run dev -- --port {port}');
+      assert.equal((config.project.dev || undefined)?.url, 'http://127.0.0.1:{port}');
       assert.equal(config.project.root, '.');
       assert.equal(config.base_branch, 'auto');
       assert.equal(config.delivery, 'local');
@@ -301,7 +301,7 @@ test('init existing: detects npm/pnpm/yarn commands, leaves changes uncommitted,
       const cfg = loadConfig(npmDir);
       assert.deepEqual(cfg.project.setup, ['npm ci']);
       assert.deepEqual(cfg.project.checks, ['npm run lint', 'npm run typecheck', 'npm run test', 'npm run build']);
-      assert.equal(cfg.project.dev?.command, 'npm run dev -- --port {port}');
+      assert.equal((cfg.project.dev || undefined)?.command, 'npm run dev -- --port {port}');
       assert.equal(cfg.delivery, 'local', 'local is the default');
       // Changes are left for the user to commit.
       const status = gitOut(npmDir, ['status', '--porcelain', '-uall']);
@@ -329,7 +329,7 @@ test('init existing: detects npm/pnpm/yarn commands, leaves changes uncommitted,
       const pnpmCfg = loadConfig(pnpmDir);
       assert.deepEqual(pnpmCfg.project.setup, ['pnpm install']);
       assert.deepEqual(pnpmCfg.project.checks, ['pnpm run build']);
-      assert.equal(pnpmCfg.project.dev?.command, 'pnpm run dev -- --port {port}');
+      assert.equal((pnpmCfg.project.dev || undefined)?.command, 'pnpm run dev -- --port {port}');
 
       // yarn repo.
       const yarnDir = newDir(env, 'yarn-app');
@@ -344,7 +344,7 @@ test('init existing: detects npm/pnpm/yarn commands, leaves changes uncommitted,
       const yarnCfg = loadConfig(yarnDir);
       assert.deepEqual(yarnCfg.project.setup, ['yarn install']);
       assert.deepEqual(yarnCfg.project.checks, ['yarn build']);
-      assert.equal(yarnCfg.project.dev?.command, 'yarn dev --port {port}');
+      assert.equal((yarnCfg.project.dev || undefined)?.command, 'yarn dev --port {port}');
 
       // Existing repo without package.json: empty commands + helpful notes.
       const bareDir = newDir(env, 'no-pkg');
@@ -1603,7 +1603,7 @@ test('cli: help, version, unknown command and errors use exit codes 0/1', async 
 
     const version = ioCapture();
     assert.equal(await runCli(['--version'], version.io), 0);
-    assert.equal(version.out[0], '0.5.0');
+    assert.equal(version.out[0], '0.7.0');
 
     const unknown = ioCapture();
     assert.equal(await runCli(['frobnicate'], unknown.io), 1);

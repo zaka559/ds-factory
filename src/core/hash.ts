@@ -45,9 +45,20 @@ export function listFilesRecursive(dir: string, prefix = ''): string[] {
   return out.sort();
 }
 
-/** Hash notes.md + previews/** for a design task. */
+/** ds-factory writes these beside the design, also after an approval. ".check" has pictures that ds-designer makes again. */
+const NOT_DESIGN = /^(approval\.json|(feedback|critique)-\d+\.md|\.check\/.*)$/;
+
+/**
+ * Hash of what a person approves in a design task. Pages of ds-designer are the design itself, so there every file counts.
+ * For the other tools it is notes.md + previews/**, as in older versions, so that old approvals stay valid.
+ */
 export function hashTaskDir(taskDir: string): { hash: string; files: Record<string, string> } {
   const files: Record<string, string> = {};
+  const all = listFilesRecursive(taskDir);
+  if (all.some((rel) => rel.endsWith('.html'))) {
+    for (const rel of all) if (!NOT_DESIGN.test(rel)) files[rel] = sha256File(path.join(taskDir, rel));
+    return { hash: hashFileMap(files), files };
+  }
   const notes = path.join(taskDir, 'notes.md');
   if (fs.existsSync(notes) && fs.statSync(notes).isFile()) {
     files['notes.md'] = sha256File(notes);

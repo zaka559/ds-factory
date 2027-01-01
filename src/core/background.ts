@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 export type StartRun = (repoRoot: string, jobId: string, logFile: string, done: (problem?: string) => void, env?: Record<string, string>) => void;
 
-/** A process of its own, so that closing the dashboard, or the end of a command in a chat, does not stop the agents. */
+/** Starts "ds-factory run <job>" and calls `done` when it ends, with what went wrong if it failed. A process of its own, so that closing the dashboard, or the end of a command in a chat, does not stop the agents. */
 export const startRun: StartRun = (repoRoot, jobId, logFile, done, env = {}) => {
   const log = fs.openSync(logFile, 'a');
   const cli = fileURLToPath(new URL('../cli.js', import.meta.url));

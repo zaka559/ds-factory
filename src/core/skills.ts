@@ -16,7 +16,7 @@ const ROLE_SKILLS: Record<Role, string[]> = {
   planner: [],
   designer: ['ui-research', 'frontend-design', 'emil-design-eng'],
   'spec-writer': ['to-spec'],
-  builder: ['frontend-ui-engineering'],
+  builder: ['frontend-ui-engineering', 'context7-cli'],
   'reviewer-code': ['code-review-and-quality'],
   'reviewer-design': ['web-design-guidelines', 'accessibility'],
   approver: [],

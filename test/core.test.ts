@@ -131,7 +131,7 @@ test('config: rejects bad schema pieces', () => {
     ...base(),
     project: { root: '.', setup: [], checks: [], dev: { command: 'vite --port {port}', url: 'http://127.0.0.1:{port}' } },
   });
-  assert.equal(ok.project.dev?.url, 'http://127.0.0.1:{port}');
+  assert.equal((ok.project.dev || undefined)?.url, 'http://127.0.0.1:{port}');
 });
 
 test('hash: canonical file maps, task dirs and design hash', () => {
@@ -379,8 +379,8 @@ test('skills: pins verify, tampering fails, role mapping and prompt injection', 
   assert.deepEqual(skillsForRole('intake'), []);
   assert.deepEqual(skillsForRole('planner'), []);
   assert.deepEqual(skillsForRole('designer'), ['ui-research', 'frontend-design', 'emil-design-eng']);
-  assert.deepEqual(skillsForRole('builder'), ['frontend-ui-engineering']);
-  assert.deepEqual(skillsForRole('builder', { react: true }), ['frontend-ui-engineering', 'vercel-react-best-practices']);
+  assert.deepEqual(skillsForRole('builder'), ['frontend-ui-engineering', 'context7-cli']);
+  assert.deepEqual(skillsForRole('builder', { react: true }), ['frontend-ui-engineering', 'context7-cli', 'vercel-react-best-practices']);
   assert.deepEqual(skillsForRole('reviewer-design'), ['web-design-guidelines', 'accessibility']);
   assert.deepEqual(skillsForRole('approver'), []);
 

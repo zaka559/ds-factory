@@ -32,6 +32,7 @@ export type Stage =
   | 'gate'
   | 'review'
   | 'approve'
+  | 'final-review'
   | 'delivering'
   | 'needs-human'
   | 'rejected'
@@ -54,6 +55,7 @@ export const WAITING_STAGES: Stage[] = [
   'plan-review',
   'direction-review',
   'design-review',
+  'final-review',
   'needs-human',
 ];
 
@@ -62,8 +64,8 @@ export const TERMINAL_STAGES: Stage[] = ['rejected', 'done'];
 export interface HarnessSessionConfig {
   /** false = only print what to paste. Default: open the chat that leads the job in a new window. */
   open?: boolean;
-  /** Tokens in the chat that leads the job after which the person is asked for a new one. */
-  limit?: number;
+  /** When the chat that leads the job is full: a number of tokens, or a part of the model's memory such as "40%". */
+  limit?: number | string;
   command?: string; // each role gets a window with this command instead of a helper. It runs instead of the harness command; placeholders: {prompt} {output} {role} {model} {job} {cwd}
 }
 
@@ -89,7 +91,8 @@ export interface ProjectSection {
   root: string;
   setup: string[];
   checks: string[];
-  dev?: DevConfig;
+  /** How to start the app for the pictures. false = it cannot be opened in a browser, and the person knows that. */
+  dev?: DevConfig | false;
 }
 
 export interface DesignSection {
@@ -101,9 +104,16 @@ export interface DesignSection {
   directions?: boolean;
   /** How often the critic may send a design back before the person sees it. 0 = no critic. Default: CRITIC_ROUNDS in engine.ts. */
   critic_rounds?: number;
+  /** false = deliver without showing the finished app to the person first. */
+  final_look?: boolean;
 }
 
+/** Where the person decided. A "chat" command was typed by an agent, which should have been told to. */
+export type DecidedIn = 'dashboard' | 'terminal' | 'chat';
+
 export interface ProjectConfig {
+  /** dashboard = approvals from a terminal or a chat are refused. Default: anywhere. */
+  approvals?: 'anywhere' | 'dashboard';
   project: ProjectSection;
   design: DesignSection;
   base_branch: string;
@@ -115,6 +125,17 @@ export interface ProjectConfig {
   max_rounds: number;
 }
 
+export type PageSize = 'desktop' | 'phone';
+export const PAGE_SIZES: PageSize[] = ['desktop', 'phone'];
+
+/** One HTML page of a design task. Only jobs that design with ds-designer have them. */
+export interface PlanPage {
+  /** In the folder of the task, such as "home.html". */
+  file: string;
+  title: string;
+  sizes: PageSize[];
+}
+
 export interface PlanTask {
   id: string;
   title: string;
@@ -124,6 +145,7 @@ export interface PlanTask {
   tool: string;
   done_when: string;
   app_routes: string[];
+  pages?: PlanPage[];
 }
 
 /** "design" jobs have design tasks that a human approves. "develop" jobs go from the approved plan to the spec. */
@@ -169,6 +191,8 @@ export interface CriticState {
   open?: boolean;
   /** Why the critic could not check the design. */
   problem?: string;
+  /** What ds-designer noticed in the pages and could not decide. The critic looks at it. */
+  hints?: string[];
 }
 
 export interface Job {
@@ -198,6 +222,14 @@ export interface Job {
   /** The direction that the person picked. */
   direction?: Direction & { note?: string };
   critic?: CriticState;
+  /** Where the approved pages are kept after the delivery, relative to the project. */
+  keptDesign?: string;
+  /** What the person approved, oldest first. */
+  decisions?: Array<{ what: string; via: DecidedIn; at: string }>;
+  /** Places for photos that are still empty in the pages of a design task, as "hero (1200 x 800)". */
+  missingPhotos?: Record<string, string[]>;
+  /** The folder of the brief in docs/references. Its pictures are only for the jobs of this brief. */
+  references?: string;
   /** Pictures that the person added. The others were made by the designer. */
   ownArtwork?: string[];
   taskIndex: number;
@@ -289,4 +321,6 @@ export interface AgentRequest {
   timeoutMs: number;
   logDir: string;
   outputPath?: string;
+  /** ds-factory takes the pictures of the design after the run, so nobody has to wait for them. */
+  picturesLater?: boolean;
 }

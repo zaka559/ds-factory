@@ -106,6 +106,19 @@ function isHeld(lockPath: string): boolean {
   }
 }
 
+/** The process that runs this job now. Both locks must name it, so that no other program is meant. */
+export function runPidOf(repoRoot: string, jobDir: string): number | undefined {
+  const pid = (file: string): number | undefined => {
+    try {
+      return isHeld(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as LockData).pid : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const run = pid(runLockPath(repoRoot));
+  return run !== undefined && run === pid(path.join(jobDir, '.lock')) ? run : undefined;
+}
+
 export function isRunActive(repoRoot: string): boolean {
   return isHeld(runLockPath(repoRoot));
 }

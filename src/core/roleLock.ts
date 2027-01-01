@@ -57,7 +57,7 @@ function lockOpencode(p: RoleLockInput): RoleLock | undefined {
   const file = path.join(p.worktree, AGENTS_REL, `${name}.md`);
   if (fs.existsSync(file) && !isLock(file)) return undefined;
   const rule = (resource: string, effect: string): string => `  - { action: edit, resource: ${JSON.stringify(resource)}, effect: ${effect} }`;
-  const allowed = p.allowed.map((rel) => rule(`*jobs/${p.jobId}/${rel.replace(/\*\*$/, '*')}`, 'allow'));
+  const allowed = p.allowed.map((rel) => rule(`*jobs/${p.jobId}/${rel.replace(/^!/, '').replace(/\*\*$/, '*')}`, rel.startsWith('!') ? 'deny' : 'allow'));
   // An MCP tool is an action of its own, named <server>_<tool>.
   const noDesign = p.role === 'designer' ? [] : designServers(p.designTool).map((name) => `  - { action: ${JSON.stringify(`${name}_*`)}, resource: "*", effect: deny }`);
   ensureDir(path.dirname(file));

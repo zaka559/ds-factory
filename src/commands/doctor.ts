@@ -1,19 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { commandExists } from '../adapters/process.js';
 import { CONFIG_REL, REFERENCES_REL, RULES_REL, loadConfig, resolveRole } from '../core/config.js';
 import { currentBranch, gitIdentity, hasHead, isGitRepo, repoRootOf, resolveBaseBranch } from '../core/git.js';
 import { verifySkillPins } from '../core/skills.js';
 import { githubProblems } from '../sources/github.js';
-import { HARNESS_LABELS, NOT_CONNECTED, designConnected } from '../setup/answers.js';
+import { chromiumInstalled } from '../quality/browser.js';
+import { HARNESS_LABELS, designConnected, designWarning } from '../setup/answers.js';
+import { dsDesignerState, isDsDesigner } from '../core/dsDesigner.js';
 import type { HarnessDetection, HarnessName } from '../setup/types.js';
 import type { ProjectConfig } from '../core/types.js';
 
 export { commandExists };
-
-// createRequire is needed because this package is ESM.
-const require = createRequire(import.meta.url);
 
 type DoctorStatus = 'ok' | 'warn' | 'error';
 
@@ -40,17 +38,6 @@ export function modelIdsConfigured(config: ProjectConfig): { ok: boolean; proble
     }
   }
   return { ok: problems.length === 0, problems };
-}
-
-function chromiumInstalled(): { ok: boolean; detail: string } {
-  try {
-    const pw = require('playwright') as typeof import('playwright');
-    const exe = pw.chromium.executablePath();
-    if (fs.existsSync(exe)) return { ok: true, detail: exe };
-    return { ok: false, detail: `Playwright Chromium is not installed (expected ${exe}). Run "npx playwright install chromium".` };
-  } catch (err) {
-    return { ok: false, detail: `Could not load playwright: ${(err as Error).message}` };
-  }
 }
 
 const INSTALL_HELP: Record<HarnessName, string> = {
@@ -127,8 +114,6 @@ export function runDoctor(cwd: string, harnesses: HarnessDetection[] = []): Doct
     add('references', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'ok' : 'error', fs.existsSync(path.join(repoRoot, REFERENCES_REL)) ? 'docs/references exists' : 'docs/references is missing (run "ds-factory init")');
     add('rules', fs.existsSync(path.join(repoRoot, RULES_REL)) ? 'ok' : 'warn', fs.existsSync(path.join(repoRoot, RULES_REL)) ? 'docs/rules.md exists' : 'docs/rules.md is missing (run "ds-factory init" or create it)');
     add('agents-md', fs.existsSync(path.join(repoRoot, 'AGENTS.md')) ? 'ok' : 'warn', fs.existsSync(path.join(repoRoot, 'AGENTS.md')) ? 'AGENTS.md exists' : 'AGENTS.md is missing (recommended for agent sessions)');
-    const oldPaths = ['ds-factory/config.yaml', 'ds-factory/jobs', 'ds-factory/references', '.worktrees'].filter((p) => fs.existsSync(path.join(repoRoot, p)));
-    add('layout', oldPaths.length === 0 ? 'ok' : 'warn', oldPaths.length === 0 ? 'New layout (.ds-factory/ + docs/)' : `Old layout paths found: ${oldPaths.join(', ')}. Run "ds-factory migrate-layout".`);
 
     const commandCount = config.project.setup.length + config.project.checks.length;
     add('project-commands', 'ok', `setup: ${config.project.setup.length}, checks: ${config.project.checks.length}${config.project.dev ? ', dev configured' : ', dev not configured (browser smoke skipped)'}`);
@@ -153,7 +138,7 @@ export function runDoctor(cwd: string, harnesses: HarnessDetection[] = []): Doct
   return { ok: checks.every((c) => c.status !== 'error'), checks };
 }
 
-/** In chat mode the person's own chat decides the model, so only the design tool is checked. Missing data is not a problem. */
+/** In chat mode the person's own chat decides the model, so only the design tool is checked. Missing data about a harness is not a problem. */
 function designChecks(config: ProjectConfig, harnesses: HarnessDetection[]): DoctorCheck[] {
   const checks: DoctorCheck[] = [];
   const blind: string[] = [];
@@ -166,15 +151,20 @@ function designChecks(config: ProjectConfig, harnesses: HarnessDetection[]): Doc
     const detail = `These roles look at images, but their model accepts text only: ${blind.join('; ')}. Run "npx ds-factory init --reconfigure"`;
     checks.push({ name: 'vision-models', status: 'warn', detail });
   }
+  const { tool } = config.design;
+  if (isDsDesigner(tool)) {
+    const dsDesigner = dsDesignerState();
+    const warning = designWarning(tool, { dsDesigner }, 'opencode');
+    return [...checks, { name: 'design-tool', status: warning ? 'warn' : 'ok', detail: warning ?? `ds-designer ${dsDesigner.version} is installed` }];
+  }
   const designer = resolveRole(config, 'designer');
   const harness = harnesses.find((h) => h.name === designer.harnessName);
-  const connected = harness && !designer.sessionCommand ? designConnected(config.design.tool, harness.mcp) : undefined;
+  const connected = harness && !designer.sessionCommand ? designConnected(tool, harness) : undefined;
   if (harness && connected !== undefined) {
-    const where = `in ${HARNESS_LABELS[harness.name]}`;
     checks.push(
       connected
-        ? { name: 'design-tool', status: 'ok', detail: `${config.design.tool} is connected ${where}` }
-        : { name: 'design-tool', status: 'warn', detail: `${config.design.tool} is not connected ${where}. Add its MCP server there. ${NOT_CONNECTED}` },
+        ? { name: 'design-tool', status: 'ok', detail: `${tool} is connected in ${HARNESS_LABELS[harness.name]}` }
+        : { name: 'design-tool', status: 'warn', detail: `${designWarning(tool, harness, harness.name)} Add its MCP server there.` },
     );
   }
   return checks;

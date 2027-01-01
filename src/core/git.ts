@@ -98,11 +98,6 @@ export function setPlaceholderAuthor(repoRoot: string): void {
   git(repoRoot, ['config', '--local', 'user.email', PLACEHOLDER_AUTHOR.email]);
 }
 
-export function commitAll(cwd: string, message: string): void {
-  git(cwd, ['add', '-A']);
-  git(cwd, ['commit', '-m', message]);
-}
-
 interface WorktreeRequest {
   repoRoot: string;
   worktreeRel: string;
@@ -212,6 +207,11 @@ export function headSha(cwd: string): string {
 /** Throws when git fails: "could not check" must never read as "clean". */
 export function worktreeClean(cwd: string): boolean {
   return gitOut(cwd, ['status', '--porcelain']) === '';
+}
+
+/** Like above, but new files that git does not know yet do not count: a merge leaves them alone. */
+export function trackedClean(cwd: string): boolean {
+  return gitOut(cwd, ['status', '--porcelain', '--untracked-files=no']) === '';
 }
 
 export function isAncestor(cwd: string, sha: string, ref: string): boolean {

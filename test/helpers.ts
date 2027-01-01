@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 export const FIXTURES_DIR = path.resolve(fileURLToPath(new URL('./fixtures', import.meta.url)));
 const FAKE_HARNESS = path.join(FIXTURES_DIR, 'fake-harness.mjs');
 const FAKE_GH = path.join(FIXTURES_DIR, 'fake-gh.mjs');
+const FAKE_DS_DESIGNER = path.join(FIXTURES_DIR, 'fake-ds-designer.mjs');
 
 export function run(cmd: string, args: string[], cwd?: string, env?: NodeJS.ProcessEnv): { status: number; stdout: string; stderr: string } {
   const res = spawnSync(cmd, args, { cwd, encoding: 'utf8', windowsHide: true, env: env ?? process.env });
@@ -77,13 +78,14 @@ export function createTestEnv(prefix = 'ds-factory-test-'): TestEnv {
     '[user]\n\tname = ds-factory Test\n\temail = ds-factory-test@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n',
   );
 
-  if (process.platform === 'win32') {
-    const cmdPath = path.join(binDir, 'gh.cmd');
-    fs.writeFileSync(cmdPath, `@echo off\r\nnode "${FAKE_GH}" %*\r\n`);
-  } else {
-    const shPath = path.join(binDir, 'gh');
-    fs.writeFileSync(shPath, `#!/bin/sh\nexec node "${FAKE_GH}" "$@"\n`);
-    fs.chmodSync(shPath, 0o755);
+  for (const [name, script] of [['gh', FAKE_GH], ['ds-designer', FAKE_DS_DESIGNER]]) {
+    if (process.platform === 'win32') {
+      fs.writeFileSync(path.join(binDir, `${name}.cmd`), `@echo off\r\nnode "${script}" %*\r\n`);
+    } else {
+      const shPath = path.join(binDir, name);
+      fs.writeFileSync(shPath, `#!/bin/sh\nexec node "${script}" "$@"\n`);
+      fs.chmodSync(shPath, 0o755);
+    }
   }
 
   const env: TestEnv = {
@@ -163,6 +165,7 @@ export function createTestEnv(prefix = 'ds-factory-test-'): TestEnv {
 }
 
 interface FixtureRepoOptions {
+  finalLook?: boolean;
   /** Keep the default number of critic rounds. */
   critic?: boolean;
   delivery?: 'auto' | 'github' | 'local';
@@ -220,6 +223,7 @@ function fixtureConfig(opts: FixtureRepoOptions = {}): string {
   lines.push('design:');
   lines.push('  tool: "pen.dev"');
   lines.push('  notes: "Fake design tool for tests"');
+  if (!opts.finalLook) lines.push('  final_look: false'); // most tests go on to the end; person.test.ts covers it
   if (!opts.critic) lines.push('  critic_rounds: 0'); // most tests count the agent runs; quality.test.ts covers the critic
   if (opts.baseBranch) lines.push(`base_branch: ${JSON.stringify(opts.baseBranch)}`);
   lines.push(`default_harness: ${opts.harness ?? 'opencode'}`);

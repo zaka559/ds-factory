@@ -1,12 +1,25 @@
+import { DS_DESIGNER, dsDesignerProblem, isDsDesigner, type DsDesignerState } from '../core/dsDesigner.js';
 import { presetCandidates, presetModels } from './models.js';
 import { CLAUDE_UNATTENDED_ARGS, PLACEHOLDER_MODELS, defaultAnswers, designFor } from './render.js';
 import type { Detection, HarnessDetection, HarnessName, McpServer, ModelChoice, ModelInfo, PresetName, SetupAnswers, SetupFlags } from './types.js';
 
 export const HARNESS_LABELS: Record<HarnessName, string> = { opencode: 'OpenCode', 'claude-code': 'Claude Code' };
 export const CLAUDE_MODELS: ModelChoice = { fast: 'haiku', smart: 'opus', vision: 'opus' };
-/** In order of preference: the first connected one is recommended, and the first of all when none is. */
-export const KNOWN_DESIGN_TOOLS = ['Penpot', 'Pencil (pen.dev)', 'Figma'];
-export const NOT_CONNECTED = 'Design tasks will stop until it is connected.';
+/** The first one is the default, also when it still has to be installed: unlike the others, it needs no setup in a chat. */
+export const KNOWN_DESIGN_TOOLS = [DS_DESIGNER, 'Penpot', 'Pencil (pen.dev)'];
+const NOT_CONNECTED = 'Design tasks will stop until it is connected.';
+const NOT_READY = 'Design tasks will stop until this is fixed.';
+
+/** What is known about the design tools on this computer. */
+interface DesignTools {
+  mcp?: McpServer[];
+  dsDesigner?: DsDesignerState;
+}
+
+export const toolsFor = (detection: Detection, harness: HarnessName): DesignTools => ({
+  mcp: detection.harnesses.find((h) => h.name === harness)?.mcp,
+  dsDesigner: detection.dsDesigner,
+});
 
 export function isPlaceholder(id: string): boolean {
   return Object.values(PLACEHOLDER_MODELS).includes(id);
@@ -32,31 +45,39 @@ export function recommendedModels(harness: HarnessDetection): ModelChoice {
   return PLACEHOLDER_MODELS;
 }
 
-/** undefined = unknown */
-export function designConnected(tool: string, mcp: McpServer[] | undefined): boolean | undefined {
+/** Ready to design: connected, or for ds-designer installed. undefined = unknown */
+export function designConnected(tool: string, { mcp, dsDesigner }: DesignTools): boolean | undefined {
+  if (isDsDesigner(tool)) return dsDesigner && !dsDesignerProblem(dsDesigner);
   return mcp?.some((s) => s.connected && designFor(s.name).tool === designFor(tool).tool);
 }
 
-export function recommendedDesignTool(mcp: McpServer[] | undefined): string {
-  return KNOWN_DESIGN_TOOLS.find((tool) => designConnected(tool, mcp)) ?? KNOWN_DESIGN_TOOLS[0];
+/** Why design tasks would stop, or undefined when they would not or when it is unknown. */
+export function designWarning(tool: string, tools: DesignTools, harness: HarnessName): string | undefined {
+  if (isDsDesigner(tool)) {
+    const problem = tools.dsDesigner && dsDesignerProblem(tools.dsDesigner);
+    return problem && `${problem.replace(/\.$/, '')}. ${NOT_READY}`;
+  }
+  return designConnected(tool, tools) === false ? `${tool} is not connected in ${HARNESS_LABELS[harness]}. ${NOT_CONNECTED}` : undefined;
 }
 
 /** "Pencil (pen.dev)" is `--design-tool pencil`. */
 const flagValue = (tool: string): string => tool.toLowerCase().split(' ')[0];
 
-/** Connected ones first, because those work without more setup. */
-export function connectedFirst(tools: string[], mcp: McpServer[] | undefined): string[] {
-  return [...tools].sort((a, b) => Number(designConnected(b, mcp) ?? false) - Number(designConnected(a, mcp) ?? false));
+/** After the default, connected ones first, because those work without more setup. */
+export function connectedFirst(tools: string[], found: DesignTools): string[] {
+  const rank = (tool: string): number => (isDsDesigner(tool) ? 2 : Number(designConnected(tool, found) ?? false));
+  return [...tools].sort((a, b) => rank(b) - rank(a));
 }
 
-export function connectionState(tool: string, mcp: McpServer[] | undefined): string {
-  const connected = designConnected(tool, mcp);
-  return connected === undefined ? 'could not be checked' : connected ? 'connected' : 'not connected';
+export function connectionState(tool: string, found: DesignTools): string {
+  const ready = designConnected(tool, found);
+  if (isDsDesigner(tool)) return ready === undefined ? 'recommended' : ready ? 'recommended, installed' : 'recommended, must be installed or updated';
+  return ready === undefined ? 'could not be checked' : ready ? 'connected' : 'not connected';
 }
 
 /** What init would ask in a terminal and no flag has answered, one line per flag. */
 export function openQuestions(detection: Detection, flags: SetupFlags, answers: SetupAnswers): string[] {
-  const { mcp } = detection.harnesses.find((h) => h.name === answers.defaultHarness) ?? {};
+  const found = toolsFor(detection, answers.defaultHarness);
   const { models } = answers.harnesses[0];
   const open: Array<[string, string]> = [];
   if (!flags.harness && detection.harnesses.filter((h) => h.installed).length !== 1) {
@@ -67,7 +88,7 @@ export function openQuestions(detection: Detection, flags: SetupFlags, answers: 
     if (!given) open.push([`--model-${alias}`, isPlaceholder(models[alias]) ? 'no suitable model was found, so pass an id' : `recommended: ${models[alias]}`]);
   }
   if (!flags.designTool) {
-    open.push(['--design-tool', connectedFirst(KNOWN_DESIGN_TOOLS, mcp).map((tool) => `${flagValue(tool)} (${connectionState(tool, mcp)})`).join(', ')]);
+    open.push(['--design-tool', connectedFirst(KNOWN_DESIGN_TOOLS, found).map((tool) => `${flagValue(tool)} (${connectionState(tool, found)})`).join(', ')]);
   }
   if (!flags.delivery) open.push(['--delivery', 'local (recommended), github']);
   if (!flags.base) open.push(['--base', 'auto (recommended), or a branch name']);
@@ -89,14 +110,14 @@ export function recommendedAnswers(detection: Detection, flags: SetupFlags): { a
   const missing = (['fast', 'smart', 'vision'] as const).filter((alias) => isPlaceholder(models[alias]));
   if (missing.length > 0 && flags.mode === 'cli') warnings.push(`No suitable model was found. Pass ${missing.map((alias) => `--model-${alias} <id>`).join(' ')}.`);
 
-  const design = designFor(flags.designTool ?? recommendedDesignTool(harness.mcp));
-  if (!designConnected(design.tool, harness.mcp)) {
-    const state = harness.mcp ? 'is not connected' : 'could not be checked';
-    warnings.push(`${design.tool} ${state} in ${HARNESS_LABELS[name]}. ${NOT_CONNECTED}`);
-  }
+  const found = toolsFor(detection, name);
+  const design = designFor(flags.designTool ?? DS_DESIGNER);
+  const warning = designWarning(design.tool, found, name);
+  if (warning) warnings.push(warning);
+  else if (!isDsDesigner(design.tool) && !found.mcp) warnings.push(`${design.tool} could not be checked in ${HARNESS_LABELS[name]}. ${NOT_CONNECTED}`);
 
-  const others = flags.designTool ? [] : KNOWN_DESIGN_TOOLS.filter((tool) => tool !== design.tool && designConnected(tool, harness.mcp));
-  for (const tool of others) warnings.push(`${tool} is also connected. To use it, pass --design-tool ${flagValue(tool)}.`);
+  const others = flags.designTool ? [] : KNOWN_DESIGN_TOOLS.filter((tool) => tool !== design.tool && designConnected(tool, found));
+  for (const tool of others) warnings.push(`${tool} is connected. To use it instead of ${design.tool}, pass --design-tool ${flagValue(tool)}.`);
 
   return {
     answers: {
@@ -114,7 +135,8 @@ export function recommendedAnswers(detection: Detection, flags: SetupFlags): { a
 }
 
 export function describeDetection(detection: Detection): string[] {
-  return detection.harnesses.map((h) => {
+  const { dsDesigner } = detection;
+  const harnesses = detection.harnesses.map((h) => {
     if (!h.installed) return `${HARNESS_LABELS[h.name]} not found`;
     const connected = h.mcp?.filter((s) => s.connected).map((s) => s.name) ?? [];
     const facts = [
@@ -123,6 +145,7 @@ export function describeDetection(detection: Detection): string[] {
     ];
     return `${HARNESS_LABELS[h.name]}${h.version ? ` ${h.version}` : ''}, ${facts.join(', ')}`;
   });
+  return dsDesigner ? [...harnesses, dsDesigner.version ? `ds-designer ${dsDesigner.version}` : 'ds-designer not found'] : harnesses;
 }
 
 export function summarizeAnswers(answers: SetupAnswers): string {
@@ -138,7 +161,7 @@ export function summarizeAnswers(answers: SetupAnswers): string {
     `Design:    ${answers.design.tool}`,
     `Setup:     ${commands(project.setup)}`,
     `Checks:    ${commands(project.checks)}`,
-    `Dev:       ${project.dev?.command ?? 'none (browser check is skipped)'}`,
+    `Dev:       ${project.dev ? project.dev.command : 'none (browser check is skipped, and design jobs ask for it)'}`,
     ...(Object.values(rules).some(Boolean) ? [`Rules:     ${[rules.type, rules.platforms, rules.stack, rules.styling].filter(Boolean).join(' | ')}`] : []),
     `Delivery:  ${answers.delivery}, base branch ${answers.baseBranch}`,
   ].join('\n');
